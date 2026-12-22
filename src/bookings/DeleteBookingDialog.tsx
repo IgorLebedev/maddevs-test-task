@@ -13,6 +13,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { getBookingStatus, type Booking } from '@/domain/booking';
 import { getNow } from '@/domain/time';
+import { getErrorMessage } from './error-message';
 import { useDeleteBooking } from './queries';
 
 type Props = {
@@ -22,18 +23,20 @@ type Props = {
 };
 
 export function DeleteBookingDialog({ booking, onClose, onNotFound }: Props) {
-  const { mutate, isPending } = useDeleteBooking(booking.date);
-  const [message, setMessage] = useState<string | null>(null);
+  const { mutate, isPending, error } = useDeleteBooking(booking.date);
+  const [ruleMessage, setRuleMessage] = useState<string | null>(null);
+  const message = ruleMessage ?? (error && getErrorMessage(error));
   // isPending обновляется не сразу: второе нажатие может прийти раньше.
   const sending = useRef(false);
 
   function handleDelete() {
     if (sending.current) return;
     if (getBookingStatus(booking, getNow(new Date())) === 'finished') {
-      setMessage('Эту бронь нельзя удалить: она уже завершилась.');
+      setRuleMessage('Эту бронь нельзя удалить: она уже завершилась.');
       return;
     }
 
+    setRuleMessage(null);
     sending.current = true;
     mutate(booking.id, {
       onSuccess: onClose,

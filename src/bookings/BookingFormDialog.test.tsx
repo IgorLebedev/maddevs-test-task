@@ -3,11 +3,12 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Booking } from '@/domain/booking';
-import { saveBookings } from '@/mocks/storage';
+import { loadBookings, saveBookings } from '@/mocks/storage';
 import { setNow } from '@/test/now';
 import { renderWithClient } from '@/test/render';
 import { server } from '@/test/server';
 import { BookingFormDialog } from './BookingFormDialog';
+import { useBookings } from './queries';
 
 const TODAY = '2026-03-10';
 const TOMORROW = '2026-03-11';
@@ -401,5 +402,250 @@ describe('закрытие без сохранения', () => {
 
     await waitFor(() => expect(opener).toHaveFocus());
     opener.remove();
+  });
+});
+
+const CONFLICT_TEXT = 'Это время уже занято. Выберите другое и сохраните ещё раз.';
+const NOT_FOUND_TEXT = 'Этой брони больше нет: возможно, её уже удалили.';
+const NETWORK_TEXT = 'Не удалось выполнить запрос. Проверьте соединение и попробуйте ещё раз.';
+
+const methods = () => requests.map((request) => request.method);
+
+/** Как на странице: список — активный query, поэтому виден его повторный запрос. */
+function FormWithList({ edit, onClose }: { edit?: Booking; onClose: () => void }) {
+  const { data } = useBookings(TOMORROW);
+  return (
+    data && <BookingFormDialog date={TOMORROW} bookings={data} booking={edit} onClose={onClose} />
+  );
+}
+
+async function openWithList(edit?: Booking) {
+  saveBookings(edit ? [edit] : []);
+  const onClose = vi.fn();
+  renderWithClient(<FormWithList edit={edit} onClose={onClose} />);
+  await screen.findByRole('dialog');
+  return { onClose, user: userEvent.setup() };
+}
+
+/** Один раз отвечает 409: пока форма была открыта, это время занял другой. */
+function rivalTakes(method: 'post' | 'patch', path: string, rival: Booking) {
+  server.use(
+    http[method](
+      path,
+      () => {
+        saveBookings([...loadBookings(), rival]);
+        return HttpResponse.json({ code: 'CONFLICT', message: 'Занято' }, { status: 409 });
+      },
+      { once: true },
+    ),
+  );
+}
+
+async function expectConflict() {
+  expect(await screen.findByRole('alert')).toHaveTextContent(CONFLICT_TEXT);
+  for (const select of [startSelect(), endSelect()]) {
+    expect(select).toHaveAttribute('aria-invalid', 'true');
+    expect(select).toHaveAccessibleDescription(CONFLICT_TEXT);
+  }
+  expect(saveButton()).toBeEnabled();
+}
+
+describe('ошибки сервера', () => {
+  test('AC-14: 409 при создании — сообщение, ввод на месте, список запрошен заново', async () => {
+    rivalTakes('post', '*/api/bookings', booking('10:00', '11:00'));
+    const { user, onClose } = await openWithList();
+
+    await choose(user, '10:00', '11:00');
+    await user.type(titleInput(), 'Созвон');
+    await user.click(saveButton());
+
+    await expectConflict();
+    await waitFor(() => expect(methods()).toEqual(['GET', 'POST', 'GET']));
+    await settle();
+    expect(methods()).toEqual(['GET', 'POST', 'GET']);
+    expect(startSelect()).toHaveValue('10:00');
+    expect(endSelect()).toHaveValue('11:00');
+    expect(titleInput()).toHaveValue('Созвон');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('AC-14: 409 при редактировании — сообщение, ввод на месте, список запрошен заново', async () => {
+    rivalTakes('patch', '*/api/bookings/:id', booking('12:00', '13:00'));
+    const { user, onClose } = await openWithList(booking('10:00', '11:00'));
+
+    await choose(user, '12:00', '13:00');
+    await user.click(saveButton());
+
+    await expectConflict();
+    await waitFor(() => expect(methods()).toEqual(['GET', 'PATCH', 'GET']));
+    await settle();
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+    expect(startSelect()).toHaveValue('12:00');
+    expect(endSelect()).toHaveValue('13:00');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('EC-10: после 409 те же значения можно отправить снова', async () => {
+    server.use(
+      http.post(
+        '*/api/bookings',
+        () => HttpResponse.json({ code: 'CONFLICT', message: 'Занято' }, { status: 409 }),
+        { once: true },
+      ),
+    );
+    const { user, onClose } = await openWithList();
+
+    await user.click(saveButton());
+    await expectConflict();
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(loadBookings()).toMatchObject([{ start: '09:00', end: '09:30' }]);
+  });
+
+  test('FR-10: правка времени убирает сообщение о 409', async () => {
+    rivalTakes('post', '*/api/bookings', booking('09:00', '09:30'));
+    const { user } = open();
+
+    await user.click(saveButton());
+    await screen.findByRole('alert');
+    await user.selectOptions(endSelect(), '10:00');
+
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+    expect(endSelect()).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  test('FR-8: локальное правило заменяет прежнюю ошибку сервера', async () => {
+    server.use(
+      http.post('*/api/bookings', () => new HttpResponse(null, { status: 500 }), { once: true }),
+    );
+    const { user } = open();
+
+    await user.click(saveButton());
+    await screen.findByRole('alert');
+    await choose(user, '11:00', '10:00');
+    await user.click(saveButton());
+
+    await waitFor(() =>
+      expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
+        'Начало должно быть раньше окончания.',
+      ]),
+    );
+  });
+
+  test('FR-9: во время повторного запроса прежняя ошибка не видна', async () => {
+    server.use(
+      http.post('*/api/bookings', () => new HttpResponse(null, { status: 500 }), { once: true }),
+    );
+    const { user, onClose } = open();
+    await user.click(saveButton());
+    await screen.findByRole('alert');
+    const release = holdCreate();
+
+    await user.click(saveButton());
+
+    expect(await screen.findByRole('button', { name: 'Сохранение…' })).toBeDisabled();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  test.each([
+    [
+      '422 с текстом сервера',
+      () =>
+        HttpResponse.json(
+          { code: 'VALIDATION_ERROR', message: 'Дату брони изменить нельзя.' },
+          { status: 422 },
+        ),
+      'Дату брони изменить нельзя.',
+    ],
+    ['500', () => new HttpResponse(null, { status: 500 }), NETWORK_TEXT],
+    ['обрыв сети', () => HttpResponse.error(), NETWORK_TEXT],
+  ])('AC-15: %s — сообщение, ввод на месте, повтор успешен', async (_, response, message) => {
+    server.use(http.post('*/api/bookings', response, { once: true }));
+    const { user, onClose } = open();
+
+    await choose(user, '10:00', '11:00');
+    await user.type(titleInput(), 'Созвон');
+    await user.click(saveButton());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(message);
+    expect(startSelect()).toHaveValue('10:00');
+    expect(endSelect()).toHaveValue('11:00');
+    expect(titleInput()).toHaveValue('Созвон');
+    expect(startSelect()).not.toHaveAttribute('aria-invalid', 'true');
+
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(requests).toHaveLength(2);
+  });
+
+  test('AC-15: нет ответа до таймаута — сообщение, повтор успешен', async () => {
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementationOnce(() => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(new DOMException('', 'TimeoutError')), 20);
+      return controller.signal;
+    });
+    server.use(
+      http.post('*/api/bookings', () => new Promise<never>(() => {}), { once: true }),
+    );
+    const { user, onClose } = open();
+
+    await user.click(saveButton());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_TEXT);
+    expect(timeout).toHaveBeenCalledWith(10_000);
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  test('AC-16: 404 — ввод на месте, сохранить нельзя, список запрошен заново', async () => {
+    const { user, onClose } = await openWithList(booking('10:00', '11:00'));
+    saveBookings([]);
+
+    await user.type(titleInput(), 'Созвон');
+    await user.click(saveButton());
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(NOT_FOUND_TEXT);
+    await waitFor(() => expect(methods()).toEqual(['GET', 'PATCH', 'GET']));
+    expect(saveButton()).toBeDisabled();
+
+    await user.selectOptions(endSelect(), '11:30');
+    act(() => saveButton().closest('form')?.requestSubmit());
+    await settle();
+
+    expect(screen.getByRole('alert')).toHaveTextContent(NOT_FOUND_TEXT);
+    expect(saveButton()).toBeDisabled();
+    expect(titleInput()).toHaveValue('Созвон');
+    expect(methods()).toEqual(['GET', 'PATCH', 'GET']);
+
+    await user.click(screen.getByRole('button', { name: 'Отмена' }));
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  test('EC-11: ответ потерян после сохранения, повтор не создаёт вторую бронь', async () => {
+    server.use(
+      http.post(
+        '*/api/bookings',
+        () => {
+          saveBookings([booking('09:00', '09:30')]);
+          return HttpResponse.error();
+        },
+        { once: true },
+      ),
+    );
+    const { user, onClose } = await openWithList();
+
+    await user.click(saveButton());
+    expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_TEXT);
+    await user.click(saveButton());
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent(CONFLICT_TEXT));
+    await waitFor(() => expect(methods()).toEqual(['GET', 'POST', 'POST', 'GET']));
+    expect(loadBookings()).toHaveLength(1);
+    expect(onClose).not.toHaveBeenCalled();
   });
 });

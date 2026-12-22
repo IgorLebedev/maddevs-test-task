@@ -1,6 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Booking } from '@/domain/booking';
 import { loadBookings, saveBookings } from '@/mocks/storage';
@@ -333,5 +333,226 @@ describe('Сквозные сценарии', () => {
     expect(await screen.findByText('Не удалось обновить список броней.')).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     expect(field('Название (необязательное)')).toHaveValue('Черновик');
+  });
+});
+
+describe('Ошибки списка и удаления', () => {
+  const CONFLICT = 'Это время уже занято. Выберите другое и сохраните ещё раз.';
+  const GONE = 'Этой брони больше нет: возможно, её уже удалили.';
+  const REFRESH_FAILED = 'Не удалось обновить список броней.';
+  const NETWORK = 'Не удалось выполнить запрос. Проверьте соединение и попробуйте ещё раз.';
+
+  const own = booking('a', '11:00', '12:00', 'Планёрка');
+  const click = (name: string | RegExp) =>
+    userEvent.click(screen.getByRole('button', { name }));
+  const fail = (status: number, code: string, message: string) =>
+    HttpResponse.json({ code, message }, { status });
+  /** Следующий запрос списка вернёт 500, последующие — обычный ответ. */
+  const failNextList = () =>
+    server.use(
+      http.get('*/api/bookings', () => fail(500, 'INTERNAL_ERROR', 'Сбой'), { once: true }),
+    );
+
+  beforeEach(() => saveBookings([own]));
+
+  async function openPage() {
+    const view = renderWithClient(<BookingPage />);
+    await screen.findByText('Планёрка');
+    return view;
+  }
+
+  async function openCreate(start: string, end: string) {
+    await click('Забронировать');
+    await userEvent.selectOptions(screen.getByLabelText('Начало'), start);
+    await userEvent.selectOptions(screen.getByLabelText('Окончание'), end);
+    await userEvent.type(screen.getByLabelText('Название (необязательное)'), 'Моя');
+  }
+
+  /** Чужая бронь появляется в хранилище, пока страница о ней не знает. */
+  const addStranger = () =>
+    saveBookings([own, booking('s', '14:00', '15:00', 'Чужая')]);
+
+  function expectFormKept() {
+    expect(screen.getByRole('dialog')).toHaveTextContent(CONFLICT);
+    expect(screen.getByLabelText('Начало')).toHaveValue('14:00');
+    expect(screen.getByLabelText('Окончание')).toHaveValue('15:00');
+    expect(screen.getByLabelText('Название (необязательное)')).toHaveValue('Моя');
+  }
+
+  it('AC-14: после 409 список запрошен заново, чужая бронь видна, форма открыта', async () => {
+    await openPage();
+    await openCreate('14:00', '15:00');
+    addStranger();
+    const gets = trackRequests('GET');
+    const posts = trackRequests('POST');
+
+    await click('Сохранить');
+
+    expect(await screen.findByText('Чужая')).toBeInTheDocument();
+    expectFormKept();
+    expect(gets).toHaveLength(1);
+    expect(posts).toHaveLength(1);
+  });
+
+  it.each([
+    {
+      name: '422',
+      message: 'Эту бронь нельзя удалить: она уже завершилась.',
+      respond: () =>
+        fail(422, 'VALIDATION_ERROR', 'Эту бронь нельзя удалить: она уже завершилась.'),
+    },
+    { name: '500', message: NETWORK, respond: () => fail(500, 'INTERNAL_ERROR', 'Сбой') },
+    { name: 'обрыв сети', message: NETWORK, respond: () => HttpResponse.error() },
+  ])('AC-15: удаление, $name — сообщение и успешный повтор', async ({ message, respond }) => {
+    server.use(http.delete('*/api/bookings/:id', respond, { once: true }));
+    await openPage();
+    await click(/^Удалить бронь/);
+
+    await click('Удалить');
+
+    await expectFailureThenRetry(message);
+  });
+
+  it('AC-15: удаление, нет ответа 10 секунд — сообщение и успешный повтор', async () => {
+    server.use(http.delete('*/api/bookings/:id', () => delay('infinite'), { once: true }));
+    await openPage();
+    await click(/^Удалить бронь/);
+    const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+    const timeout = vi
+      .spyOn(AbortSignal, 'timeout')
+      .mockImplementationOnce(() => realTimeout(50));
+
+    await click('Удалить');
+
+    await expectFailureThenRetry(NETWORK);
+    expect(timeout).toHaveBeenCalledWith(10_000);
+  });
+
+  async function expectFailureThenRetry(message: string) {
+    const dialog = screen.getByRole('alertdialog');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent(message);
+    expect(screen.getByText('Планёрка')).toBeInTheDocument();
+
+    const gate = createGate();
+    server.use(
+      http.delete('*/api/bookings/:id', async () => {
+        await gate.wait;
+      }),
+    );
+    await click('Удалить');
+    expect(within(dialog).queryByRole('alert')).not.toBeInTheDocument();
+
+    gate.release();
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  }
+
+  it('AC-16: 404 при удалении — подтверждение закрыто, сообщение, список обновлён', async () => {
+    const other = booking('b', '14:00', '15:00', 'Демо');
+    saveBookings([own, other]);
+    await openPage();
+    await click('Удалить бронь 11:00–12:00, Планёрка');
+    saveBookings([other]);
+
+    await click('Удалить');
+
+    await waitFor(() => expect(screen.queryByText('Планёрка')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(GONE);
+
+    // Открытие любого диалога убирает сообщение.
+    await click(/^Удалить бронь/);
+    await click('Отмена');
+    expect(screen.queryByText(GONE)).not.toBeInTheDocument();
+  });
+
+  it('AC-16: сообщение о пропавшей брони исчезает при смене даты', async () => {
+    await openPage();
+    await click(/^Удалить бронь/);
+    saveBookings([]);
+    await click('Удалить');
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+    expect(screen.getByText(GONE)).toBeInTheDocument();
+
+    await pickDay(/11 марта/);
+
+    expect(screen.queryByText(GONE)).not.toBeInTheDocument();
+  });
+
+  it('EC-9: сбой обновления после 409 — конфликт, ввод и прежний список на месте', async () => {
+    await openPage();
+    await openCreate('14:00', '15:00');
+    addStranger();
+    failNextList();
+
+    await click('Сохранить');
+
+    expect(await screen.findByText(REFRESH_FAILED)).toBeInTheDocument();
+    expectFormKept();
+    expect(screen.getByText('Планёрка')).toBeInTheDocument();
+
+    await click('Отмена');
+    expect(createButton()).toBeEnabled();
+    await click('Повторить');
+
+    expect(await screen.findByText('Чужая')).toBeInTheDocument();
+    expect(screen.queryByText(REFRESH_FAILED)).not.toBeInTheDocument();
+  });
+
+  it('EC-10: конфликтующей брони уже нет — те же значения отправляются снова', async () => {
+    // Конфликт был, но к обновлению списка чужую бронь уже удалили.
+    server.use(
+      http.post('*/api/bookings', () => fail(409, 'CONFLICT', 'Конфликт'), { once: true }),
+    );
+    await openPage();
+    await openCreate('14:00', '15:00');
+    const gets = trackRequests('GET');
+    await click('Сохранить');
+    expect(await within(screen.getByRole('dialog')).findByRole('alert')).toHaveTextContent(
+      CONFLICT,
+    );
+    expect(gets).toHaveLength(1);
+    expectFormKept();
+
+    await click('Сохранить');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(rows()).toEqual(['11:00–12:00Планёрка', '14:00–15:00Моя']);
+  });
+
+  it('EC-15: сохранено, но список не обновился — форма закрыта, ошибки сохранения нет', async () => {
+    await openPage();
+    await openCreate('14:00', '15:00');
+    failNextList();
+
+    await click('Сохранить');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent(REFRESH_FAILED);
+    expect(rows()).toEqual(['11:00–12:00Планёрка']);
+    expect(createButton()).toBeEnabled();
+
+    await click('Повторить');
+
+    expect(await screen.findByText('Моя')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('EC-15: удалено, но список не обновился — подтверждение закрыто, ошибки удаления нет', async () => {
+    await openPage();
+    await click(/^Удалить бронь/);
+    failNextList();
+
+    await click('Удалить');
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+    expect(screen.getByRole('alert')).toHaveTextContent(REFRESH_FAILED);
+    expect(screen.getByText('Планёрка')).toBeInTheDocument();
+    expect(createButton()).toBeEnabled();
+
+    await click('Повторить');
+
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

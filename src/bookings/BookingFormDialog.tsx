@@ -1,6 +1,6 @@
 import { LoaderCircleIcon } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
-import type { BookingPatch } from '@/api/bookings';
+import { ApiRequestError, type BookingPatch } from '@/api/bookings';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import {
@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { RULE_MESSAGES, validateBooking, type Booking, type BookingRule } from '@/domain/booking';
 import { END_OPTIONS, START_OPTIONS, getNow, toMinutes, toTime, type Now } from '@/domain/time';
+import { getErrorMessage } from './error-message';
 import { useCreateBooking, useUpdateBooking } from './queries';
 import { useNow } from './use-now';
 
@@ -63,13 +64,17 @@ export function BookingFormDialog({
 
   const createBooking = useCreateBooking();
   const updateBooking = useUpdateBooking(date);
-  const pending = createBooking.isPending || updateBooking.isPending;
+  const mutation = booking ? updateBooking : createBooking;
+  const pending = mutation.isPending;
+  const status = mutation.error instanceof ApiRequestError ? mutation.error.status : undefined;
+  // Брони больше нет: повторять сохранение бессмысленно.
+  const gone = status === 404;
   // Второй submit может прийти раньше, чем React отключит кнопку.
   const submitting = useRef(false);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
-    if (submitting.current) return;
+    if (submitting.current || gone) return;
 
     const violation = validateBooking({
       candidate: { date, start, end },
@@ -78,7 +83,10 @@ export function BookingFormDialog({
       current: booking,
     });
     setRule(violation);
-    if (violation) return;
+    if (violation) {
+      mutation.reset();
+      return;
+    }
 
     submitting.current = true;
     const callbacks = {
@@ -103,11 +111,17 @@ export function BookingFormDialog({
   function changeTime(setTime: (time: string) => void, time: string) {
     setTime(time);
     setRule(null);
+    // Конфликт относился к прежнему времени.
+    if (status === 409) mutation.reset();
   }
 
-  const invalidProps = rule
-    ? { 'aria-invalid': true, 'aria-describedby': 'booking-rule' }
-    : undefined;
+  const message = rule
+    ? RULE_MESSAGES[rule]
+    : mutation.error && getErrorMessage(mutation.error);
+  const invalidProps =
+    rule || status === 409
+      ? { 'aria-invalid': true, 'aria-describedby': 'booking-error' }
+      : undefined;
   const [year, month, day] = date.split('-').map(Number);
 
   return (
@@ -178,9 +192,9 @@ export function BookingFormDialog({
             />
           </div>
 
-          {rule && (
+          {message && (
             <Alert variant="destructive">
-              <AlertDescription id="booking-rule">{RULE_MESSAGES[rule]}</AlertDescription>
+              <AlertDescription id="booking-error">{message}</AlertDescription>
             </Alert>
           )}
 
@@ -188,7 +202,7 @@ export function BookingFormDialog({
             <Button type="button" variant="outline" disabled={pending} onClick={onClose}>
               Отмена
             </Button>
-            <Button type="submit" disabled={pending}>
+            <Button type="submit" disabled={pending || gone}>
               {pending && <LoaderCircleIcon className="animate-spin" aria-hidden="true" />}
               {pending ? 'Сохранение…' : 'Сохранить'}
             </Button>

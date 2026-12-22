@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { ru } from 'react-day-picker/locale';
+import { ApiRequestError } from '@/api/bookings';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { getCreationBlock, type Booking, type CreationBlock } from '@/domain/booking';
@@ -7,6 +9,7 @@ import { toDateString } from '@/domain/time';
 import { BookingFormDialog } from './BookingFormDialog';
 import { BookingList } from './BookingList';
 import { DeleteBookingDialog } from './DeleteBookingDialog';
+import { getErrorMessage } from './error-message';
 import { useBookings } from './queries';
 import { useNow } from './use-now';
 
@@ -45,10 +48,16 @@ export function BookingPage() {
   const now = useNow();
   const [date, setDate] = useState(() => toDateString(new Date()));
   const [dialog, setDialog] = useState<DialogState>(null);
+  // Бронь для удаления не нашлась: подтверждение уже закрыто, сообщение показывает страница.
+  const [gone, setGone] = useState(false);
   const query = useBookings(date);
 
   const selected = toLocalDate(date);
   const block = getCreationBlock(date, now);
+  const openDialog = (next: DialogState) => {
+    setGone(false);
+    setDialog(next);
+  };
   const closeDialog = () => setDialog(null);
 
   return (
@@ -64,7 +73,10 @@ export function BookingPage() {
             locale={ru}
             selected={selected}
             defaultMonth={selected}
-            onSelect={(day) => setDate(toDateString(day))}
+            onSelect={(day) => {
+              setGone(false);
+              setDate(toDateString(day));
+            }}
             className="mt-4 p-0"
           />
         </section>
@@ -75,7 +87,7 @@ export function BookingPage() {
             <Button
               disabled={query.data === undefined || block !== null}
               aria-describedby={block ? 'creation-block' : undefined}
-              onClick={() => setDialog({ type: 'create' })}
+              onClick={() => openDialog({ type: 'create' })}
             >
               Забронировать
             </Button>
@@ -85,12 +97,17 @@ export function BookingPage() {
               {BLOCK_MESSAGES[block]}
             </p>
           )}
-          <div className="mt-4">
+          <div className="mt-4 space-y-3">
+            {gone && (
+              <Alert variant="destructive">
+                <AlertDescription>{getErrorMessage(new ApiRequestError(404))}</AlertDescription>
+              </Alert>
+            )}
             <BookingList
               query={query}
               now={now}
-              onEdit={(booking) => setDialog({ type: 'edit', booking })}
-              onDelete={(booking) => setDialog({ type: 'delete', booking })}
+              onEdit={(booking) => openDialog({ type: 'edit', booking })}
+              onDelete={(booking) => openDialog({ type: 'delete', booking })}
             />
           </div>
         </section>
@@ -108,7 +125,10 @@ export function BookingPage() {
         <DeleteBookingDialog
           booking={dialog.booking}
           onClose={closeDialog}
-          onNotFound={closeDialog}
+          onNotFound={() => {
+            setGone(true);
+            closeDialog();
+          }}
         />
       )}
     </main>
