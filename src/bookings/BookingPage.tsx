@@ -1,3 +1,107 @@
+import { useState } from 'react';
+import { ru } from 'react-day-picker/locale';
+import { Button } from '@/components/ui/button';
+import { Calendar } from '@/components/ui/calendar';
+import { getCreationBlock, type Booking, type CreationBlock } from '@/domain/booking';
+import { toDateString } from '@/domain/time';
+import { BookingList } from './BookingList';
+import { DeleteBookingDialog } from './DeleteBookingDialog';
+import { useBookings } from './queries';
+import { useNow } from './use-now';
+
+type DialogState =
+  | { type: 'create' }
+  | { type: 'edit'; booking: Booking }
+  | { type: 'delete'; booking: Booking }
+  | null;
+
+const BLOCK_MESSAGES: Record<CreationBlock, string> = {
+  DATE_IN_PAST: 'Нельзя забронировать прошедшую дату.',
+  NO_START_LEFT: 'На сегодня не осталось времени для брони.',
+};
+
+const dayFormat = new Intl.DateTimeFormat('ru-RU', {
+  weekday: 'short',
+  day: 'numeric',
+  month: 'long',
+});
+
+// Не new Date('YYYY-MM-DD'): такая строка читается как полночь по UTC.
+function toLocalDate(date: string) {
+  return new Date(
+    Number(date.slice(0, 4)),
+    Number(date.slice(5, 7)) - 1,
+    Number(date.slice(8)),
+  );
+}
+
+function formatDay(date: Date) {
+  const text = dayFormat.format(date);
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 export function BookingPage() {
-  return <h1>Переговорная</h1>;
+  const now = useNow();
+  const [date, setDate] = useState(() => toDateString(new Date()));
+  const [dialog, setDialog] = useState<DialogState>(null);
+  const query = useBookings(date);
+
+  const selected = toLocalDate(date);
+  const block = getCreationBlock(date, now);
+  const closeDialog = () => setDialog(null);
+
+  return (
+    <main className="min-h-screen p-4 md:p-8">
+      <div className="mx-auto grid max-w-3xl rounded-xl border bg-card md:grid-cols-[auto_1fr]">
+        <section className="border-b p-4 md:border-r md:border-b-0 md:p-6">
+          <h1 className="text-xl font-semibold">Переговорная</h1>
+          <p className="mt-1 text-sm text-muted-foreground">09:00–18:00</p>
+          <p className="text-sm text-muted-foreground">30 мин – 2 ч</p>
+          <Calendar
+            mode="single"
+            required
+            locale={ru}
+            selected={selected}
+            defaultMonth={selected}
+            onSelect={(day) => setDate(toDateString(day))}
+            className="mt-4 p-0"
+          />
+        </section>
+
+        <section className="min-w-0 p-4 md:p-6">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-lg font-semibold">{formatDay(selected)}</h2>
+            <Button
+              disabled={query.data === undefined || block !== null}
+              aria-describedby={block ? 'creation-block' : undefined}
+              onClick={() => setDialog({ type: 'create' })}
+            >
+              Забронировать
+            </Button>
+          </div>
+          {block && (
+            <p id="creation-block" className="mt-2 text-sm text-muted-foreground">
+              {BLOCK_MESSAGES[block]}
+            </p>
+          )}
+          <div className="mt-4">
+            <BookingList
+              query={query}
+              now={now}
+              onEdit={(booking) => setDialog({ type: 'edit', booking })}
+              onDelete={(booking) => setDialog({ type: 'delete', booking })}
+            />
+          </div>
+        </section>
+      </div>
+
+      {dialog?.type === 'delete' && (
+        <DeleteBookingDialog
+          booking={dialog.booking}
+          onClose={closeDialog}
+          onNotFound={closeDialog}
+        />
+      )}
+    </main>
+  );
 }

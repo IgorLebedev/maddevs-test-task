@@ -16,6 +16,26 @@ const notFound = () =>
 const invalid = (message: string) => new Failure(422, { code: 'VALIDATION_ERROR', message });
 const badFormat = () => invalid('Неверный формат даты, времени или названия.');
 
+const internalError = () =>
+  new Failure(500, { code: 'INTERNAL_ERROR', message: 'Ошибка на сервере. Попробуйте ещё раз.' });
+
+const SCENARIOS = ['conflict', 'load-error', 'save-error'] as const;
+export type DemoScenario = (typeof SCENARIOS)[number];
+
+/** Сценарий из `?demo=…`; неизвестное значение игнорируется. */
+export function parseScenario(search: string): DemoScenario | null {
+  const value = new URLSearchParams(search).get('demo');
+  return SCENARIOS.find((scenario) => scenario === value) ?? null;
+}
+
+/** Таймер может сработать на миллисекунду раньше, поэтому досыпаем остаток. */
+async function waitAtLeast(ms: number) {
+  const until = performance.now() + ms;
+  do {
+    await delay(Math.ceil(until - performance.now()));
+  } while (performance.now() < until);
+}
+
 type Fields = Partial<Pick<Booking, 'date' | 'start' | 'end' | 'title'>>;
 
 function isDate(value: string) {
@@ -76,22 +96,27 @@ function findBooking(bookings: Booking[], id: PathParams[string]) {
   return booking;
 }
 
-export function createHandlers({ delayMs = 0 }: { delayMs?: number } = {}) {
+export function createHandlers({
+  delayMs = 0,
+  scenario = null,
+}: { delayMs?: number; scenario?: DemoScenario | null } = {}) {
+  // Сценарий срабатывает один раз: состояние живёт, пока живут обработчики.
+  let pending = scenario;
+  const fire = (expected: DemoScenario) => {
+    if (pending !== expected) return false;
+    pending = null;
+    return true;
+  };
+
   /** Задержка и единый формат ошибок для всех маршрутов. */
   const route =
     (resolve: (request: Request, params: PathParams) => Response | Promise<Response>) =>
     async ({ request, params }: { request: Request; params: PathParams }) => {
-      await delay(delayMs);
+      await waitAtLeast(delayMs);
       try {
         return await resolve(request, params);
       } catch (error) {
-        const failure =
-          error instanceof Failure
-            ? error
-            : new Failure(500, {
-                code: 'INTERNAL_ERROR',
-                message: 'Ошибка на сервере. Попробуйте ещё раз.',
-              });
+        const failure = error instanceof Failure ? error : internalError();
         return HttpResponse.json(failure.body, { status: failure.status });
       }
     };
@@ -101,6 +126,7 @@ export function createHandlers({ delayMs = 0 }: { delayMs?: number } = {}) {
     http.get(
       '*/api/bookings',
       route((request) => {
+        if (fire('load-error')) throw internalError();
         const date = new URL(request.url).searchParams.get('date');
         if (date === null || !isDate(date)) throw invalid('Укажите существующую дату.');
         return HttpResponse.json(loadBookings().filter((booking) => booking.date === date));
@@ -110,6 +136,7 @@ export function createHandlers({ delayMs = 0 }: { delayMs?: number } = {}) {
     http.post(
       '*/api/bookings',
       route(async (request) => {
+        if (fire('save-error')) throw internalError();
         const text = await request.text();
         const bookings = loadBookings();
         const { date, start, end, title } = parseFields(text);
@@ -119,6 +146,11 @@ export function createHandlers({ delayMs = 0 }: { delayMs?: number } = {}) {
           { id: crypto.randomUUID(), date, start, end, title },
           bookings,
         );
+        if (fire('conflict')) {
+          // «Кто-то успел раньше»: чужая бронь на то же свободное время.
+          saveBookings([...bookings, { ...created, title: 'Чужая бронь' }]);
+          throw new Failure(409, { code: 'CONFLICT', message: RULE_MESSAGES.OVERLAP });
+        }
         saveBookings([...bookings, created]);
         return HttpResponse.json(created, { status: 201 });
       }),
@@ -127,6 +159,7 @@ export function createHandlers({ delayMs = 0 }: { delayMs?: number } = {}) {
     http.patch(
       '*/api/bookings/:id',
       route(async (request, params) => {
+        if (fire('save-error')) throw internalError();
         const text = await request.text();
         const bookings = loadBookings();
         const existing = findBooking(bookings, params.id);
@@ -144,6 +177,7 @@ export function createHandlers({ delayMs = 0 }: { delayMs?: number } = {}) {
     http.delete(
       '*/api/bookings/:id',
       route((_request, params) => {
+        if (fire('save-error')) throw internalError();
         const bookings = loadBookings();
         const existing = findBooking(bookings, params.id);
         if (getBookingStatus(existing, getNow(new Date())) === 'finished') {

@@ -1,8 +1,8 @@
-import { beforeEach, describe, expect, test } from 'vitest';
+import { beforeEach, describe, expect, test, vi } from 'vitest';
 import type { Booking } from '@/domain/booking';
 import { setNow } from '@/test/now';
 import { server } from '@/test/server';
-import { createHandlers } from './handlers';
+import { createHandlers, parseScenario, type DemoScenario } from './handlers';
 import { loadBookings, saveBookings } from './storage';
 
 const TODAY = '2026-03-10';
@@ -16,7 +16,6 @@ const finished: Booking = { id: 'finished', date: '2026-03-09', start: '10:00', 
 
 beforeEach(() => {
   setNow('2026-03-10T10:05');
-  server.use(...createHandlers());
   saveBookings([target, other, later, ongoing, finished]);
 });
 
@@ -255,6 +254,104 @@ describe('хранилище', () => {
     server.use(...createHandlers({ delayMs: 60 }));
     const startedAt = performance.now();
     await send('GET', `/api/bookings?date=${TOMORROW}`);
-    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(55);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(60);
+  });
+
+  test('FR-13: задержка выдерживается, даже если таймер сработал раньше', async () => {
+    const original = globalThis.setTimeout;
+    const early = (callback: () => void, ms = 0) => original(callback, Math.max(ms - 10, 0));
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(early as unknown as typeof setTimeout);
+    server.use(...createHandlers({ delayMs: 60 }));
+    const startedAt = performance.now();
+    await send('GET', `/api/bookings?date=${TOMORROW}`);
+    expect(performance.now() - startedAt).toBeGreaterThanOrEqual(60);
+  });
+});
+
+describe('AC-19: демо-сценарии', () => {
+  const demo = (scenario: DemoScenario) => server.use(...createHandlers({ scenario }));
+  const list = () => send('GET', `/api/bookings?date=${TOMORROW}`);
+  const free = slot('12:00', '13:00');
+
+  function expectNoOverlaps() {
+    const bookings = loadBookings();
+    for (const a of bookings) {
+      for (const b of bookings) {
+        if (a.id >= b.id || a.date !== b.date) continue;
+        expect(a.start < b.end && b.start < a.end).toBe(false);
+      }
+    }
+  }
+
+  async function expectInternalError(response: Response) {
+    expect(response.status).toBe(500);
+    expect(await response.json()).toMatchObject({ code: 'INTERNAL_ERROR' });
+  }
+
+  test('AC-19: conflict — чужая бронь занимает время, первое создание получает 409', async () => {
+    demo('conflict');
+    const first = await post(free);
+    expect(first.status).toBe(409);
+    expect(await first.json()).toMatchObject({ code: 'CONFLICT' });
+    const added = loadBookings().filter((booking) => booking.start === '12:00');
+    expect(added).toEqual([{ id: expect.any(String), ...free, title: 'Чужая бронь' }]);
+    expect(await (await list()).json()).toContainEqual(added[0]);
+
+    // Повтор отклоняется уже из-за настоящей брони, другое время свободно.
+    await expectRejected(() => post(free), 409, 'CONFLICT');
+    expect((await post(slot('16:00', '17:00'))).status).toBe(201);
+    expectNoOverlaps();
+  });
+
+  test('AC-19: conflict не расходуется на неуспешные и другие запросы', async () => {
+    demo('conflict');
+    await expectRejected(() => post(slot('12:00', '12:15')), 422, 'VALIDATION_ERROR');
+    await expectRejected(() => post('{'), 422, 'VALIDATION_ERROR');
+    await expectRejected(() => post(slot('10:30', '11:30')), 409, 'CONFLICT');
+    expect((await patch('target', { end: '11:30' })).status).toBe(200);
+    expect((await post(free)).status).toBe(409);
+    expect((await post(slot('16:00', '17:00'))).status).toBe(201);
+    expectNoOverlaps();
+  });
+
+  test('AC-19: load-error — только первая загрузка списка получает 500', async () => {
+    demo('load-error');
+    expect((await post(free)).status).toBe(201);
+    await expectInternalError(await list());
+    const retry = await list();
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toHaveLength(3);
+    expect((await list()).status).toBe(200);
+  });
+
+  test.each([
+    ['создание', () => post(free), 201],
+    ['изменение', () => patch('target', { end: '11:30' }), 200],
+    ['удаление', () => remove('target'), 204],
+  ])('AC-19: save-error — первое %s получает 500, повтор успешен', async (_name, request, ok) => {
+    demo('save-error');
+    expect((await list()).status).toBe(200);
+    const before = JSON.stringify(loadBookings());
+    await expectInternalError(await request());
+    expect(JSON.stringify(loadBookings())).toBe(before);
+    expect((await request()).status).toBe(ok);
+  });
+
+  test('AC-19: save-error срабатывает один раз на все виды изменений', async () => {
+    demo('save-error');
+    await expectInternalError(await remove('target'));
+    expect((await post(free)).status).toBe(201);
+    expect((await patch('target', { end: '11:30' })).status).toBe(200);
+  });
+
+  test.each([
+    ['?demo=conflict', 'conflict'],
+    ['?demo=load-error', 'load-error'],
+    ['?x=1&demo=save-error', 'save-error'],
+    ['?demo=unknown', null],
+    ['?demo=', null],
+    ['', null],
+  ])('FR-14: сценарий из строки запроса «%s»', (search, expected) => {
+    expect(parseScenario(search)).toBe(expected);
   });
 });

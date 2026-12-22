@@ -1,0 +1,405 @@
+import { act, screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import type { Booking } from '@/domain/booking';
+import { saveBookings } from '@/mocks/storage';
+import { setNow } from '@/test/now';
+import { renderWithClient } from '@/test/render';
+import { server } from '@/test/server';
+import { BookingFormDialog } from './BookingFormDialog';
+
+const TODAY = '2026-03-10';
+const TOMORROW = '2026-03-11';
+
+let requests: Request[] = [];
+
+beforeEach(() => {
+  setNow('2026-03-10T10:05');
+  requests = [];
+  server.events.on('request:start', ({ request }) => {
+    requests.push(request.clone());
+  });
+});
+
+afterEach(() => server.events.removeAllListeners());
+
+function booking(start: string, end: string, extra: Partial<Booking> = {}): Booking {
+  return { id: start, date: TOMORROW, start, end, ...extra };
+}
+
+function open({
+  date = TOMORROW,
+  bookings = [],
+  edit,
+}: { date?: string; bookings?: Booking[]; edit?: Booking } = {}) {
+  const all = edit ? [edit, ...bookings] : bookings;
+  saveBookings(all);
+  const onClose = vi.fn();
+  const view = renderWithClient(
+    <BookingFormDialog date={date} bookings={all} booking={edit} onClose={onClose} />,
+  );
+  return { ...view, onClose, user: userEvent.setup() };
+}
+
+const startSelect = () => screen.getByRole('combobox', { name: 'Начало' });
+const endSelect = () => screen.getByRole('combobox', { name: 'Окончание' });
+const titleInput = () => screen.getByRole('textbox', { name: /Название/ });
+const saveButton = () => screen.getByRole('button', { name: 'Сохранить' });
+const options = (select: HTMLElement) => Array.from((select as HTMLSelectElement).options);
+
+async function choose(user: ReturnType<typeof userEvent.setup>, start: string, end: string) {
+  await user.selectOptions(startSelect(), start);
+  await user.selectOptions(endSelect(), end);
+}
+
+/** Даёт возможному запросу время дойти до MSW, прежде чем проверять, что его нет. */
+const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+
+async function expectViolation(message: string) {
+  expect(screen.getByRole('alert')).toHaveTextContent(message);
+  for (const select of [startSelect(), endSelect()]) {
+    expect(select).toHaveAttribute('aria-invalid', 'true');
+    expect(select).toHaveAccessibleDescription(message);
+  }
+  await settle();
+  expect(requests).toHaveLength(0);
+}
+
+/** Обработчик, который отвечает только после release(). */
+function holdCreate() {
+  let release = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  server.use(
+    http.post('*/api/bookings', async () => {
+      await gate;
+      return HttpResponse.json(booking('09:00', '09:30'), { status: 201 });
+    }),
+  );
+  return () => release();
+}
+
+describe('открытие формы', () => {
+  test('AC-4: сегодня первое доступное начало — 10:15', () => {
+    open({ date: TODAY });
+
+    expect(screen.getByRole('dialog', { name: 'Новая бронь' })).toHaveAccessibleDescription(
+      /10 марта 2026/,
+    );
+    expect(options(startSelect()).find((option) => !option.disabled)?.value).toBe('10:15');
+    expect(within(startSelect()).getByRole('option', { name: '10:00' })).toBeDisabled();
+    expect(startSelect()).toHaveValue('10:15');
+    expect(endSelect()).toHaveValue('10:45');
+    expect(options(endSelect()).some((option) => option.disabled)).toBe(false);
+  });
+
+  test('AC-4: начало, равное текущей минуте, доступно', () => {
+    setNow('2026-03-10T10:15');
+    open({ date: TODAY });
+
+    expect(options(startSelect()).find((option) => !option.disabled)?.value).toBe('10:15');
+  });
+
+  test('AC-4: завтра доступны все варианты 09:00–17:30', () => {
+    open();
+
+    const starts = options(startSelect());
+    expect(starts).toHaveLength(35);
+    expect(starts[0]?.value).toBe('09:00');
+    expect(starts[34]?.value).toBe('17:30');
+    expect(starts.some((option) => option.disabled)).toBe(false);
+    expect(startSelect()).toHaveValue('09:00');
+    expect(endSelect()).toHaveValue('09:30');
+  });
+
+  test('FR-4: по умолчанию выбран первый свободный интервал в 30 минут', () => {
+    open({ bookings: [booking('09:00', '10:00'), booking('10:15', '11:00')] });
+
+    expect(startSelect()).toHaveValue('11:00');
+    expect(endSelect()).toHaveValue('11:30');
+  });
+
+  test('FR-4: если свободного интервала нет, выбрано первое допустимое начало', () => {
+    open({ bookings: [booking('09:00', '18:00')] });
+
+    expect(startSelect()).toHaveValue('09:00');
+    expect(endSelect()).toHaveValue('09:30');
+  });
+});
+
+describe('проверка правил', () => {
+  test.each([
+    ['а', '11:00', '10:00', 'Начало должно быть раньше окончания.'],
+    ['б', '10:00', '10:15', 'Минимальная длительность брони — 30 минут.'],
+    ['в', '10:00', '12:15', 'Максимальная длительность брони — 2 часа.'],
+    ['г', '14:30', '15:30', 'Это время уже занято другой бронью.'],
+  ])('AC-7 %s: сообщение, ввод сохранён, запроса нет', async (_, start, end, message) => {
+    const { user, onClose } = open({ bookings: [booking('14:00', '15:00')] });
+
+    await choose(user, start, end);
+    await user.type(titleInput(), 'Созвон');
+    await user.click(saveButton());
+
+    await expectViolation(message);
+    expect(startSelect()).toHaveValue(start);
+    expect(endSelect()).toHaveValue(end);
+    expect(titleInput()).toHaveValue('Созвон');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  test('FR-8: изменение времени убирает прежнее сообщение', async () => {
+    const { user } = open();
+
+    await choose(user, '11:00', '10:00');
+    await user.click(saveButton());
+    await user.selectOptions(endSelect(), '12:00');
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(startSelect()).not.toHaveAttribute('aria-invalid', 'true');
+  });
+
+  test('AC-10: пересечение с другой бронью при редактировании', async () => {
+    const { user } = open({
+      edit: booking('10:00', '11:00'),
+      bookings: [booking('12:00', '13:00')],
+    });
+
+    await choose(user, '11:30', '12:30');
+    await user.click(saveButton());
+
+    await expectViolation('Это время уже занято другой бронью.');
+  });
+
+  test('EC-4: выбранное начало прошло, пока форма открыта', async () => {
+    const { user } = open({ date: TODAY });
+
+    setNow('2026-03-10T10:16');
+    await user.click(saveButton());
+
+    await expectViolation('Нельзя забронировать время в прошлом.');
+    expect(startSelect()).toHaveValue('10:15');
+    expect(endSelect()).toHaveValue('10:45');
+  });
+
+  test('EC-4: наступила полночь, пока форма открыта', async () => {
+    const { user } = open({ date: TODAY });
+
+    setNow('2026-03-11T00:00');
+    await user.click(saveButton());
+
+    await expectViolation('Нельзя забронировать время в прошлом.');
+    expect(startSelect()).toHaveValue('10:15');
+    expect(screen.getByRole('dialog')).toHaveAccessibleDescription(/10 марта 2026/);
+  });
+
+  test('EC-5: бронь началась, пока открыта форма редактирования', async () => {
+    const { user } = open({ date: TODAY, edit: booking('10:15', '11:00', { date: TODAY }) });
+
+    await user.type(titleInput(), 'Созвон');
+    setNow('2026-03-10T10:15');
+    await user.click(saveButton());
+
+    await expectViolation('Эту бронь нельзя изменить: она уже началась или завершилась.');
+    expect(titleInput()).toHaveValue('Созвон');
+  });
+
+  test('EC-6 б: выбрано 10:15–11:00, сохранение нажато в 10:16', async () => {
+    const { user } = open({ date: TODAY, edit: booking('15:00', '16:00', { date: TODAY }) });
+
+    await choose(user, '10:15', '11:00');
+    setNow('2026-03-10T10:16');
+    await user.click(saveButton());
+
+    await expectViolation('Нельзя забронировать время в прошлом.');
+    expect(startSelect()).toHaveValue('10:15');
+    expect(endSelect()).toHaveValue('11:00');
+  });
+});
+
+describe('отправка', () => {
+  test('FR-5: создание отправляет дату, время и название без пробелов по краям', async () => {
+    const { user, onClose } = open();
+
+    await choose(user, '10:00', '11:00');
+    await user.type(titleInput(), '  Планёрка {Enter}');
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.method).toBe('POST');
+    expect(await requests[0]?.json()).toEqual({
+      date: TOMORROW,
+      start: '10:00',
+      end: '11:00',
+      title: 'Планёрка',
+    });
+  });
+
+  test('EC-12: название из пробелов при создании не отправляется', async () => {
+    const { user, onClose } = open();
+
+    await user.type(titleInput(), '   ');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(await requests[0]?.json()).toEqual({ date: TOMORROW, start: '09:00', end: '09:30' });
+  });
+
+  test('AC-9: форма заполнена прежними значениями, изменение сохранено', async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00', { title: 'Демо' }) });
+
+    expect(screen.getByRole('dialog', { name: 'Изменить бронь' })).toBeInTheDocument();
+    expect(startSelect()).toHaveValue('10:00');
+    expect(endSelect()).toHaveValue('11:00');
+    expect(titleInput()).toHaveValue('Демо');
+
+    await choose(user, '10:30', '11:30');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(requests[0]?.method).toBe('PATCH');
+    expect(new URL(requests[0]?.url ?? '').pathname).toBe('/api/bookings/10%3A00');
+    expect(await requests[0]?.json()).toEqual({ start: '10:30', end: '11:30' });
+  });
+
+  test('FR-6: в PATCH уходит только изменённое название', async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00', { title: 'Демо' }) });
+
+    await user.clear(titleInput());
+    await user.type(titleInput(), 'Ретро');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(await requests[0]?.json()).toEqual({ title: 'Ретро' });
+  });
+
+  test("EC-12: название из пробелов при редактировании уходит как ''", async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00', { title: 'Демо' }) });
+
+    await user.clear(titleInput());
+    await user.type(titleInput(), '   ');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(await requests[0]?.json()).toEqual({ title: '' });
+  });
+
+  test('EC-7: время не кратно шагу, сохранение без изменений успешно', async () => {
+    const { user, onClose } = open({ edit: booking('10:10', '10:40') });
+
+    expect(startSelect()).toHaveValue('10:10');
+    expect(endSelect()).toHaveValue('10:40');
+    const starts = options(startSelect()).map((option) => option.value);
+    expect(starts.slice(4, 7)).toEqual(['10:00', '10:10', '10:15']);
+
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(await requests[0]?.json()).toEqual({});
+  });
+});
+
+describe('во время запроса', () => {
+  test('AC-13: двойное нажатие даёт один запрос, виден индикатор', async () => {
+    const release = holdCreate();
+    const { user, onClose } = open();
+
+    await user.dblClick(saveButton());
+
+    expect(screen.getByRole('button', { name: 'Сохранение…' })).toBeDisabled();
+    await settle();
+    expect(requests).toHaveLength(1);
+
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  test('AC-13: два submit до перерисовки дают один запрос', async () => {
+    const release = holdCreate();
+    const { onClose } = open();
+    const form = saveButton().closest('form');
+
+    act(() => {
+      form?.requestSubmit();
+      form?.requestSubmit();
+    });
+    await settle();
+
+    expect(requests).toHaveLength(1);
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+
+  test('FR-9: после ошибки отправка снова возможна', async () => {
+    server.use(
+      http.post('*/api/bookings', () => new HttpResponse(null, { status: 500 }), { once: true }),
+    );
+    const { user, onClose } = open();
+
+    await user.click(saveButton());
+    await waitFor(() => expect(saveButton()).toBeEnabled());
+    expect(onClose).not.toHaveBeenCalled();
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(requests).toHaveLength(2);
+  });
+
+  test('ASM-6: диалог нельзя закрыть, пока идёт запрос', async () => {
+    const release = holdCreate();
+    const { user, onClose } = open();
+
+    await user.click(saveButton());
+    await user.keyboard('{Escape}');
+    await user.click(document.querySelector('[data-slot="dialog-overlay"]') as Element);
+
+    expect(screen.getByRole('button', { name: 'Отмена' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Закрыть' })).not.toBeInTheDocument();
+    expect(onClose).not.toHaveBeenCalled();
+
+    release();
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  });
+});
+
+describe('закрытие без сохранения', () => {
+  test.each([
+    ['Escape', (user: ReturnType<typeof userEvent.setup>) => user.keyboard('{Escape}')],
+    [
+      'клик вне диалога',
+      (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(document.querySelector('[data-slot="dialog-overlay"]') as Element),
+    ],
+    [
+      'крестик',
+      (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole('button', { name: 'Закрыть' })),
+    ],
+    [
+      '«Отмена»',
+      (user: ReturnType<typeof userEvent.setup>) =>
+        user.click(screen.getByRole('button', { name: 'Отмена' })),
+    ],
+  ])('ASM-6: %s закрывает диалог без запроса', async (_, close) => {
+    const { user, onClose } = open();
+
+    await close(user);
+
+    expect(onClose).toHaveBeenCalledOnce();
+    await settle();
+    expect(requests).toHaveLength(0);
+  });
+
+  test('NFR-3: после закрытия фокус возвращается на открывший элемент', async () => {
+    const opener = document.body.appendChild(document.createElement('button'));
+    opener.focus();
+    const { unmount } = open();
+    expect(opener).not.toHaveFocus();
+
+    unmount();
+
+    await waitFor(() => expect(opener).toHaveFocus());
+    opener.remove();
+  });
+});

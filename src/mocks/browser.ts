@@ -1,9 +1,8 @@
-import { http, HttpResponse } from 'msw';
 import { setupWorker } from 'msw/browser';
-
-// Временный обработчик каркаса: в T-06 его заменит createHandlers.
-const worker = setupWorker(http.get('*/api/bookings', () => HttpResponse.json([])));
+import { createHandlers, parseScenario } from './handlers';
 
 export function startWorker() {
+  const scenario = parseScenario(window.location.search);
+  const worker = setupWorker(...createHandlers({ delayMs: 300, scenario }));
   return worker.start({ onUnhandledRequest: 'bypass' });
 }
