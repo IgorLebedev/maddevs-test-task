@@ -64,11 +64,11 @@ export function BookingList({ query, now, onEdit, onDelete }: Props) {
             return (
               <li
                 key={booking.id}
-                className={`flex items-start gap-1 rounded-lg border py-1.5 pr-1.5 pl-3 ${
+                className={`flex flex-wrap items-start justify-end gap-1 rounded-lg border py-1.5 pr-1.5 pl-3 ${
                   status === 'finished' ? 'bg-muted text-muted-foreground' : ''
                 }`}
               >
-                <div className="flex min-w-0 flex-1 flex-col py-1.5 text-sm sm:flex-row sm:gap-3">
+                <div className="flex min-w-0 flex-1 basis-32 flex-col py-1.5 text-sm sm:flex-row sm:gap-3">
                   <span className="shrink-0 font-medium tabular-nums">{time}</span>
                   <span className="min-w-0 wrap-anywhere">{title}</span>
                 </div>
