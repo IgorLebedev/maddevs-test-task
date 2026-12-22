@@ -128,6 +128,13 @@ describe('открытие формы', () => {
     expect(startSelect()).toHaveValue('09:00');
     expect(endSelect()).toHaveValue('09:30');
   });
+
+  test('FR-4: сегодня без свободного интервала выбрано первое не прошедшее начало', () => {
+    open({ date: TODAY, bookings: [booking('09:00', '18:00', { date: TODAY })] });
+
+    expect(startSelect()).toHaveValue('10:15');
+    expect(endSelect()).toHaveValue('10:45');
+  });
 });
 
 describe('доступное время окончания', () => {
@@ -559,6 +566,28 @@ describe('ошибки сервера', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  test('AC-14: после 409 занятое время недоступно, другое сохраняется', async () => {
+    rivalTakes('post', '*/api/bookings', booking('10:00', '11:00'));
+    const { user, onClose } = await openWithList();
+    await choose(user, '10:00', '11:00');
+    await user.click(saveButton());
+    await expectConflict();
+
+    await waitFor(() =>
+      expect(within(startSelect()).getByRole('option', { name: '10:00' })).toBeDisabled(),
+    );
+    expect(options(endSelect()).map((option) => option.value)).toEqual(['11:00']);
+    await user.selectOptions(startSelect(), '11:00');
+    expect(endSelect()).toHaveValue('12:00');
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(loadBookings()).toMatchObject([
+      { start: '10:00', end: '11:00' },
+      { start: '11:00', end: '12:00' },
+    ]);
+  });
+
   test('AC-14: 409 при редактировании — сообщение, ввод на месте, список запрошен заново', async () => {
     rivalTakes('patch', '*/api/bookings/:id', booking('12:00', '13:00'));
     const { user, onClose } = await openWithList(booking('10:00', '11:00'));
@@ -621,6 +650,10 @@ describe('ошибки сервера', () => {
         'Нельзя забронировать время в прошлом.',
       ]),
     );
+
+    // Прежняя ошибка сервера не возвращается, когда время исправлено.
+    await user.selectOptions(startSelect(), '10:30');
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
   test('FR-9: во время повторного запроса прежняя ошибка не видна', async () => {
