@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { ClockIcon, TimerIcon } from 'lucide-react';
 import { ru } from 'react-day-picker/locale';
 import { ApiRequestError } from '@/api/bookings';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -10,6 +11,7 @@ import { BookingFormDialog } from './BookingFormDialog';
 import { BookingList } from './BookingList';
 import { DeleteBookingDialog } from './DeleteBookingDialog';
 import { getErrorMessage } from './error-message';
+import { DAY_HEADING_ID } from './focus';
 import { useBookings } from './queries';
 import { useNow } from './use-now';
 
@@ -65,8 +67,16 @@ export function BookingPage() {
       <div className="mx-auto grid max-w-3xl rounded-xl border bg-card md:grid-cols-[auto_1fr]">
         <section className="border-b p-4 md:border-r md:border-b-0 md:p-6">
           <h1 className="text-xl font-semibold">Переговорная</h1>
-          <p className="mt-1 text-sm text-muted-foreground">09:00–18:00</p>
-          <p className="text-sm text-muted-foreground">30 мин – 2 ч</p>
+          <div className="mt-3 space-y-1.5 text-sm text-muted-foreground">
+            <p className="flex items-center gap-2">
+              <ClockIcon className="size-4" aria-hidden="true" />
+              09:00–18:00
+            </p>
+            <p className="flex items-center gap-2">
+              <TimerIcon className="size-4" aria-hidden="true" />
+              30 мин – 2 ч
+            </p>
+          </div>
           <Calendar
             mode="single"
             required
@@ -77,13 +87,23 @@ export function BookingPage() {
               setGone(false);
               setDate(toDateString(day));
             }}
-            className="mt-4 p-0"
+            // Сегодня подчёркнуто, выбранный день залит тёмным.
+            modifiersClassNames={{
+              today: '[&>button]:font-semibold [&>button]:underline [&>button]:underline-offset-4',
+            }}
+            className="mx-auto mt-4 border-t p-0 pt-4"
           />
         </section>
 
         <section className="min-w-0 p-4 md:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-semibold">{formatDay(selected)}</h2>
+            <h2
+              id={DAY_HEADING_ID}
+              tabIndex={-1}
+              className="rounded-sm text-lg font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+            >
+              {formatDay(selected)}
+            </h2>
             <Button
               disabled={query.data === undefined || block !== null}
               aria-describedby={block ? 'creation-block' : undefined}

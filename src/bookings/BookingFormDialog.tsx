@@ -17,6 +17,7 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { RULE_MESSAGES, validateBooking, type Booking, type BookingRule } from '@/domain/booking';
 import { END_OPTIONS, START_OPTIONS, getNow, toMinutes, toTime, type Now } from '@/domain/time';
 import { getErrorMessage } from './error-message';
+import { useDialogFocus } from './focus';
 import { useCreateBooking, useUpdateBooking } from './queries';
 import { useNow } from './use-now';
 
@@ -59,8 +60,6 @@ export function BookingFormDialog({
   const [end, setEnd] = useState(initial.end);
   const [title, setTitle] = useState(booking?.title ?? '');
   const [rule, setRule] = useState<BookingRule | null>(null);
-  // Диалог открывается без DialogTrigger, поэтому фокус возвращаем сами.
-  const [opener] = useState(() => document.activeElement);
 
   const createBooking = useCreateBooking();
   const updateBooking = useUpdateBooking(date);
@@ -71,6 +70,7 @@ export function BookingFormDialog({
   const gone = status === 404;
   // Второй submit может прийти раньше, чем React отключит кнопку.
   const submitting = useRef(false);
+  const { ref, onCloseAutoFocus } = useDialogFocus(mutation.error);
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
@@ -132,11 +132,10 @@ export function BookingFormDialog({
       }}
     >
       <DialogContent
+        ref={ref}
         showCloseButton={!pending}
-        onCloseAutoFocus={(event) => {
-          event.preventDefault();
-          if (opener instanceof HTMLElement) opener.focus();
-        }}
+        onCloseAutoFocus={onCloseAutoFocus}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
       >
         <DialogHeader>
           <DialogTitle>{booking ? 'Изменить бронь' : 'Новая бронь'}</DialogTitle>

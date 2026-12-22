@@ -556,3 +556,166 @@ describe('Ошибки списка и удаления', () => {
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
+
+describe('Клавиатура и фокус', () => {
+  const user = () => userEvent.setup();
+  const button = (name: string | RegExp) => screen.getByRole('button', { name });
+  const heading = () => screen.getByRole('heading', { level: 2 });
+  const field = (name: string) => screen.getByLabelText(name);
+
+  /** Переходит к элементу клавишей Tab; падает, если он недостижим. */
+  async function tabTo(keyboard: ReturnType<typeof userEvent.setup>, element: HTMLElement) {
+    for (let step = 0; step < 80 && document.activeElement !== element; step += 1) {
+      await keyboard.tab();
+    }
+    expect(element).toHaveFocus();
+  }
+
+  async function openPage() {
+    renderWithClient(<BookingPage />);
+    await screen.findByText('Планёрка');
+    return user();
+  }
+
+  beforeEach(() => saveBookings([booking('a', '11:00', '12:00', 'Планёрка')]));
+
+  it('AC-22: создание только с клавиатуры, фокус возвращается на «Забронировать»', async () => {
+    const keyboard = await openPage();
+    await tabTo(keyboard, button('Забронировать'));
+    await keyboard.keyboard('{Enter}');
+
+    await tabTo(keyboard, field('Начало'));
+    await keyboard.selectOptions(field('Начало'), '14:00');
+    await tabTo(keyboard, field('Окончание'));
+    await keyboard.selectOptions(field('Окончание'), '15:00');
+    await tabTo(keyboard, field('Название (необязательное)'));
+    await keyboard.keyboard('Демо{Enter}');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(rows()).toEqual(['11:00–12:00Планёрка', '14:00–15:00Демо']);
+    await waitFor(() => expect(button('Забронировать')).toHaveFocus());
+  });
+
+  it('AC-22: изменение только с клавиатуры, фокус возвращается на кнопку строки', async () => {
+    const keyboard = await openPage();
+    const edit = button(/^Изменить бронь/);
+    await tabTo(keyboard, edit);
+    await keyboard.keyboard('{Enter}');
+
+    await tabTo(keyboard, field('Название (необязательное)'));
+    await keyboard.keyboard('{End} 2');
+    await tabTo(keyboard, button('Сохранить'));
+    await keyboard.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(rows()).toEqual(['11:00–12:00Планёрка 2']);
+    await waitFor(() => expect(button(/^Изменить бронь/)).toHaveFocus());
+  });
+
+  it('AC-22: удаление только с клавиатуры: отмена, Escape, подтверждение', async () => {
+    const keyboard = await openPage();
+    const remove = button(/^Удалить бронь/);
+    await tabTo(keyboard, remove);
+
+    await keyboard.keyboard('{Enter}');
+    expect(button('Отмена')).toHaveFocus();
+    await keyboard.keyboard('{Enter}');
+    await waitFor(() => expect(remove).toHaveFocus());
+
+    await keyboard.keyboard('{Enter}');
+    await keyboard.keyboard('{Escape}');
+    await waitFor(() => expect(remove).toHaveFocus());
+
+    await keyboard.keyboard('{Enter}');
+    await tabTo(keyboard, button('Удалить'));
+    await keyboard.keyboard('{Enter}');
+
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+    await waitFor(() => expect(heading()).toHaveFocus());
+  });
+
+  it('NFR-3: после 404 при удалении фокус на заголовке дня', async () => {
+    const keyboard = await openPage();
+    await tabTo(keyboard, button(/^Удалить бронь/));
+    await keyboard.keyboard('{Enter}');
+    saveBookings([]);
+    await tabTo(keyboard, button('Удалить'));
+    await keyboard.keyboard('{Enter}');
+
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+    await waitFor(() => expect(heading()).toHaveFocus());
+  });
+
+  it('NFR-3: открывшая форму кнопка исчезла — фокус на заголовке дня', async () => {
+    const keyboard = await openPage();
+    await tabTo(keyboard, button(/^Изменить бронь/));
+    await keyboard.keyboard('{Enter}');
+    saveBookings([]);
+    await tabTo(keyboard, button('Сохранить'));
+    await keyboard.keyboard('{Enter}');
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+
+    await keyboard.keyboard('{Escape}');
+
+    await waitFor(() => expect(heading()).toHaveFocus());
+  });
+
+  it.each([
+    { dialog: 'форма', open: /^Изменить бронь/, send: 'Сохранить', method: http.patch },
+    { dialog: 'удаление', open: /^Удалить бронь/, send: 'Удалить', method: http.delete },
+  ])(
+    'NFR-3: $dialog — после ошибки сервера фокус возвращается в диалог',
+    async ({ open, send, method }) => {
+      server.use(method('*/api/bookings/:id', () => new HttpResponse(null, { status: 500 })));
+      await openPage();
+      await userEvent.click(button(open));
+      const submit = button(send);
+      submit.focus();
+      fireEvent.click(submit);
+      // Браузер снимает фокус с кнопки, ставшей disabled; jsdom сам этого не делает.
+      submit.blur();
+      expect(document.body).toHaveFocus();
+
+      const dialog = screen.getByRole(send === 'Удалить' ? 'alertdialog' : 'dialog');
+      expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
+      await waitFor(() => expect(dialog).toHaveFocus());
+    },
+  );
+
+  it.each([
+    { kind: 'первой загрузки', failFirst: true },
+    { kind: 'обновления', failFirst: false },
+  ])('NFR-3: после «Повторить» ($kind) фокус на заголовке дня', async ({ failFirst }) => {
+    const failOnce = () =>
+      server.use(
+        http.get('*/api/bookings', () => new HttpResponse(null, { status: 500 }), { once: true }),
+      );
+    if (failFirst) failOnce();
+    const { client } = renderWithClient(<BookingPage />);
+    if (!failFirst) {
+      await screen.findByText('Планёрка');
+      failOnce();
+      await act(() => client.invalidateQueries());
+    }
+    const keyboard = user();
+    const retry = await screen.findByRole('button', { name: 'Повторить' });
+
+    await tabTo(keyboard, retry);
+    await keyboard.keyboard('{Enter}');
+
+    await waitFor(() => expect(retry).not.toBeInTheDocument());
+    expect(heading()).toHaveFocus();
+  });
+
+  it('NFR-3: после обновления списка кнопка дня — тот же DOM-узел', async () => {
+    const { client } = renderWithClient(<BookingPage />);
+    await screen.findByText('Планёрка');
+    const day = button(/11 марта/);
+
+    saveBookings([booking('b', '14:00', '15:00', 'Демо')]);
+    await act(() => client.invalidateQueries());
+    expect(await screen.findByText('Демо')).toBeInTheDocument();
+
+    expect(button(/11 марта/)).toBe(day);
+  });
+});

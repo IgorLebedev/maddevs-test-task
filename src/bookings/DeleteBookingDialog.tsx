@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button';
 import { getBookingStatus, type Booking } from '@/domain/booking';
 import { getNow } from '@/domain/time';
 import { getErrorMessage } from './error-message';
+import { useDialogFocus } from './focus';
 import { useDeleteBooking } from './queries';
 
 type Props = {
@@ -28,6 +29,7 @@ export function DeleteBookingDialog({ booking, onClose, onNotFound }: Props) {
   const message = ruleMessage ?? (error && getErrorMessage(error));
   // isPending обновляется не сразу: второе нажатие может прийти раньше.
   const sending = useRef(false);
+  const { ref, markOpenerGone, onCloseAutoFocus } = useDialogFocus(error);
 
   function handleDelete() {
     if (sending.current) return;
@@ -39,10 +41,16 @@ export function DeleteBookingDialog({ booking, onClose, onNotFound }: Props) {
     setRuleMessage(null);
     sending.current = true;
     mutate(booking.id, {
-      onSuccess: onClose,
+      onSuccess: () => {
+        markOpenerGone();
+        onClose();
+      },
       onError: (error) => {
         sending.current = false;
-        if (error instanceof ApiRequestError && error.status === 404) onNotFound();
+        if (error instanceof ApiRequestError && error.status === 404) {
+          markOpenerGone();
+          onNotFound();
+        }
       },
     });
   }
@@ -54,10 +62,14 @@ export function DeleteBookingDialog({ booking, onClose, onNotFound }: Props) {
         if (!open && !isPending) onClose();
       }}
     >
-      <AlertDialogContent>
+      <AlertDialogContent
+        ref={ref}
+        onCloseAutoFocus={onCloseAutoFocus}
+        className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
+      >
         <AlertDialogHeader>
           <AlertDialogTitle>Удалить бронь?</AlertDialogTitle>
-          <AlertDialogDescription className="break-all">
+          <AlertDialogDescription className="wrap-anywhere">
             {booking.start}–{booking.end}, {booking.title || 'Без названия'}
           </AlertDialogDescription>
         </AlertDialogHeader>
