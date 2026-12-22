@@ -4,6 +4,7 @@ import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { getCreationBlock, type Booking, type CreationBlock } from '@/domain/booking';
 import { toDateString } from '@/domain/time';
+import { BookingFormDialog } from './BookingFormDialog';
 import { BookingList } from './BookingList';
 import { DeleteBookingDialog } from './DeleteBookingDialog';
 import { useBookings } from './queries';
@@ -95,6 +96,14 @@ export function BookingPage() {
         </section>
       </div>
 
+      {(dialog?.type === 'create' || dialog?.type === 'edit') && (
+        <BookingFormDialog
+          date={date}
+          bookings={query.data ?? []}
+          booking={dialog.type === 'edit' ? dialog.booking : undefined}
+          onClose={closeDialog}
+        />
+      )}
       {dialog?.type === 'delete' && (
         <DeleteBookingDialog
           booking={dialog.booking}

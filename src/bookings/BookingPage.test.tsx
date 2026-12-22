@@ -1,9 +1,9 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Booking } from '@/domain/booking';
-import { saveBookings } from '@/mocks/storage';
+import { loadBookings, saveBookings } from '@/mocks/storage';
 import { setNow } from '@/test/now';
 import { renderWithClient } from '@/test/render';
 import { server } from '@/test/server';
@@ -250,5 +250,88 @@ describe('Подтверждение удаления', () => {
     expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
     expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
     expect(deletes).toHaveLength(1);
+  });
+});
+
+describe('Сквозные сценарии', () => {
+  const TOMORROW = '2026-03-11';
+  const field = (name: string) => screen.getByLabelText(name);
+  const click = (name: string | RegExp) =>
+    userEvent.click(screen.getByRole('button', { name }));
+
+  // Иначе mock API при первом обращении запишет начальные брони.
+  beforeEach(() => saveBookings([]));
+
+  async function openTomorrow() {
+    renderWithClient(<BookingPage />);
+    await pickDay(/11 марта/);
+    await waitFor(() => expect(createButton()).toBeEnabled());
+  }
+
+  it('AC-5: созданная на завтра бронь появляется в списке, форма закрыта', async () => {
+    const posts = trackRequests('POST');
+    await openTomorrow();
+
+    await click('Забронировать');
+    await userEvent.selectOptions(field('Начало'), '10:00');
+    await userEvent.selectOptions(field('Окончание'), '11:00');
+    await userEvent.type(field('Название (необязательное)'), 'Планёрка');
+    await click('Сохранить');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(rows()).toEqual(['10:00–11:00Планёрка']);
+    expect(posts).toHaveLength(1);
+  });
+
+  it('AC-9: форма заполнена прежними значениями, изменение сохранено, дата прежняя', async () => {
+    saveBookings([booking('a', '10:00', '11:00', 'Планёрка', TOMORROW)]);
+    await openTomorrow();
+
+    await click('Изменить бронь 10:00–11:00, Планёрка');
+    expect(field('Начало')).toHaveValue('10:00');
+    expect(field('Окончание')).toHaveValue('11:00');
+    expect(field('Название (необязательное)')).toHaveValue('Планёрка');
+
+    await userEvent.selectOptions(field('Начало'), '10:30');
+    await userEvent.selectOptions(field('Окончание'), '11:30');
+    await click('Сохранить');
+
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(rows()).toEqual(['10:30–11:30Планёрка']);
+    expect(screen.getByRole('heading', { level: 2 })).toHaveTextContent('Ср, 11 марта');
+    expect(loadBookings()).toEqual([booking('a', '10:30', '11:30', 'Планёрка', TOMORROW)]);
+  });
+
+  it('EC-14: после закрытия без сохранения ввод сброшен, запроса не было', async () => {
+    const posts = trackRequests('POST');
+    await openTomorrow();
+
+    await click('Забронировать');
+    await userEvent.selectOptions(field('Начало'), '14:00');
+    await userEvent.selectOptions(field('Окончание'), '15:00');
+    await userEvent.type(field('Название (необязательное)'), 'Черновик');
+    await click('Отмена');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    await click('Забронировать');
+
+    expect(field('Начало')).toHaveValue('09:00');
+    expect(field('Окончание')).toHaveValue('09:30');
+    expect(field('Название (необязательное)')).toHaveValue('');
+    expect(posts).toHaveLength(0);
+  });
+
+  it('FR-3: сбой обновления списка не закрывает форму и не стирает ввод', async () => {
+    const { client } = renderWithClient(<BookingPage />);
+    await screen.findByText('Нет броней на эту дату.');
+    await click('Забронировать');
+    await userEvent.type(field('Название (необязательное)'), 'Черновик');
+
+    server.use(http.get('*/api/bookings', () => new HttpResponse(null, { status: 500 })));
+    await act(() => client.invalidateQueries());
+
+    expect(await screen.findByText('Не удалось обновить список броней.')).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(field('Название (необязательное)')).toHaveValue('Черновик');
   });
 });
