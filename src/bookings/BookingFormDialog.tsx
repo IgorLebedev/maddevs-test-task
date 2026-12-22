@@ -70,6 +70,9 @@ export function BookingFormDialog({
   const gone = status === 404;
   // Второй submit может прийти раньше, чем React отключит кнопку.
   const submitting = useRef(false);
+  // После неудачной попытки состояние сервера неизвестно (ответ мог потеряться),
+  // поэтому уже отправленные поля уходят снова, даже если их вернули к исходным.
+  const sent = useRef<BookingPatch>({});
   const { ref, onCloseAutoFocus } = useDialogFocus(mutation.error);
 
   function handleSubmit(event: FormEvent) {
@@ -99,9 +102,10 @@ export function BookingFormDialog({
 
     if (booking) {
       const patch: BookingPatch = {};
-      if (start !== booking.start) patch.start = start;
-      if (end !== booking.end) patch.end = end;
-      if (name !== (booking.title ?? '')) patch.title = name;
+      if (start !== booking.start || 'start' in sent.current) patch.start = start;
+      if (end !== booking.end || 'end' in sent.current) patch.end = end;
+      if (name !== (booking.title ?? '') || 'title' in sent.current) patch.title = name;
+      Object.assign(sent.current, patch);
       updateBooking.mutate({ id: booking.id, patch }, callbacks);
     } else {
       createBooking.mutate({ date, start, end, ...(name && { title: name }) }, callbacks);

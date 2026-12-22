@@ -59,7 +59,8 @@ export function DeleteBookingDialog({ booking, onClose, onNotFound }: Props) {
     <AlertDialog
       open
       onOpenChange={(open) => {
-        if (!open && !isPending) onClose();
+        // Не isPending: он обновляется не сразу после нажатия «Удалить».
+        if (!open && !sending.current) onClose();
       }}
     >
       <AlertDialogContent

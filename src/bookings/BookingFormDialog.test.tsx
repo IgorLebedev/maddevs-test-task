@@ -649,3 +649,89 @@ describe('ошибки сервера', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 });
+
+/** Один раз сохраняет изменение на сервере, но ответ до клиента не доходит. */
+function loseResponse() {
+  server.use(
+    http.patch(
+      '*/api/bookings/:id',
+      async ({ request }) => {
+        const patch = (await request.json()) as Partial<Booking>;
+        saveBookings(loadBookings().map((item) => ({ ...item, ...patch })));
+        return HttpResponse.error();
+      },
+      { once: true },
+    ),
+  );
+}
+
+describe('повтор PATCH после потерянного ответа', () => {
+  async function saveAndLose(user: ReturnType<typeof userEvent.setup>) {
+    loseResponse();
+    await user.click(saveButton());
+    expect(await screen.findByRole('alert')).toHaveTextContent(NETWORK_TEXT);
+  }
+
+  async function saveAgain(user: ReturnType<typeof userEvent.setup>, onClose: () => void) {
+    await user.click(saveButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    return requests[1]?.json();
+  }
+
+  test('AC-15: возвращённое прежнее время уходит на сервер', async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00') });
+
+    await choose(user, '10:30', '11:30');
+    await saveAndLose(user);
+    await choose(user, '10:00', '11:00');
+
+    expect(await saveAgain(user, onClose)).toEqual({ start: '10:00', end: '11:00' });
+    expect(loadBookings()).toMatchObject([{ start: '10:00', end: '11:00' }]);
+  });
+
+  test('AC-15: повтор без правок отправляет те же поля', async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00') });
+
+    await choose(user, '10:30', '11:30');
+    await saveAndLose(user);
+
+    expect(await saveAgain(user, onClose)).toEqual({ start: '10:30', end: '11:30' });
+    expect(loadBookings()).toMatchObject([{ start: '10:30', end: '11:30' }]);
+  });
+
+  test('AC-15: возвращённое прежнее название уходит, нетронутое время — нет', async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00', { title: 'Демо' }) });
+
+    await user.clear(titleInput());
+    await user.type(titleInput(), 'Ретро');
+    await saveAndLose(user);
+    await user.clear(titleInput());
+    await user.type(titleInput(), 'Демо');
+
+    expect(await saveAgain(user, onClose)).toEqual({ title: 'Демо' });
+    expect(loadBookings()).toMatchObject([{ title: 'Демо' }]);
+  });
+
+  test("AC-15: удалённое после потерянного ответа название уходит как ''", async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00') });
+
+    await user.type(titleInput(), 'Ретро');
+    await saveAndLose(user);
+    await user.clear(titleInput());
+
+    expect(await saveAgain(user, onClose)).toEqual({ title: '' });
+  });
+
+  test('AC-15: нарушение правила между попытками не стирает память об отправленном', async () => {
+    const { user, onClose } = open({ edit: booking('10:00', '11:00') });
+
+    await choose(user, '10:30', '11:30');
+    await saveAndLose(user);
+    await choose(user, '12:00', '11:00');
+    await user.click(saveButton());
+    expect(screen.getByRole('alert')).toHaveTextContent('Начало должно быть раньше окончания.');
+    await choose(user, '10:00', '11:00');
+
+    expect(await saveAgain(user, onClose)).toEqual({ start: '10:00', end: '11:00' });
+  });
+});

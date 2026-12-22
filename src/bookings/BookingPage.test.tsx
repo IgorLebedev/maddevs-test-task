@@ -719,3 +719,68 @@ describe('Клавиатура и фокус', () => {
     expect(button(/11 марта/)).toBe(day);
   });
 });
+
+describe('Ход времени и гонки', () => {
+  /** Экран должен отразить смену минуты примерно за секунду. */
+  const soon = { timeout: 2000 };
+
+  it('EC-3: на открытой странице в 17:31 создание становится недоступным', async () => {
+    setNow('2026-03-10T17:30');
+    saveBookings([]);
+    renderWithClient(<BookingPage />);
+    await screen.findByText('Нет броней на эту дату.');
+    expect(createButton()).toBeEnabled();
+
+    vi.setSystemTime(new Date('2026-03-10T17:31'));
+
+    await waitFor(() => expect(createButton()).toBeDisabled(), soon);
+    expect(createButton()).toHaveAccessibleDescription('На сегодня не осталось времени для брони.');
+  });
+
+  it('BR-8: начавшуюся на открытой странице бронь нельзя изменить', async () => {
+    saveBookings([booking('a', '10:06', '11:00', 'Планёрка')]);
+    renderWithClient(<BookingPage />);
+    expect(await screen.findByRole('button', { name: /^Изменить бронь/ })).toBeInTheDocument();
+
+    vi.setSystemTime(new Date('2026-03-10T10:06'));
+
+    await waitFor(
+      () =>
+        expect(screen.queryByRole('button', { name: /^Изменить бронь/ })).not.toBeInTheDocument(),
+      soon,
+    );
+    expect(screen.getByRole('button', { name: /^Удалить бронь/ })).toBeInTheDocument();
+  });
+
+  it('ASM-6: Escape в том же такте, что и «Удалить», не закрывает подтверждение', async () => {
+    saveBookings([booking('a', '11:00', '12:00', 'Планёрка')]);
+    const gate = createGate();
+    server.use(
+      http.delete('*/api/bookings/:id', async () => {
+        await gate.wait;
+      }),
+    );
+    renderWithClient(<BookingPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /^Удалить бронь/ }));
+    const confirm = screen.getByRole('button', { name: 'Удалить' });
+
+    act(() => {
+      fireEvent.click(confirm);
+      fireEvent.keyDown(confirm, { key: 'Escape' });
+    });
+
+    expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+    gate.release();
+    expect(await screen.findByText('Нет броней на эту дату.')).toBeInTheDocument();
+  });
+
+  it('EC-7: бронь 10:10–10:40, не кратная шагу, показана верно', async () => {
+    saveBookings([booking('a', '10:10', '10:40', 'Созвон', '2026-03-11')]);
+    renderWithClient(<BookingPage />);
+
+    await pickDay(/11 марта/);
+
+    expect(await screen.findByText('Созвон')).toBeInTheDocument();
+    expect(rows()).toEqual(['10:10–10:40Созвон']);
+  });
+});
