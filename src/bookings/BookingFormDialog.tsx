@@ -117,12 +117,14 @@ export function BookingFormDialog({
   const endOptions = (from: string) =>
     getEndOptions({ date, start: from, bookings, now, current: booking });
 
-  /** Окончание остаётся, если подходит к новому началу; иначе — та же длительность или ближайшее. */
+  /** Окончание остаётся, если подходит к новому началу; иначе — ближайшее к прежней длительности. */
   function changeStart(next: string) {
     const options = endOptions(next);
-    const sameDuration = toTime(toMinutes(next) + toMinutes(end) - toMinutes(start));
+    const target = toMinutes(next) + toMinutes(end) - toMinutes(start);
+    const distance = (time: string) => Math.abs(toMinutes(time) - target);
+    const [closest = end] = [...options].sort((a, b) => distance(a) - distance(b));
     setStart(next);
-    setEnd([end, sameDuration].find((time) => options.includes(time)) ?? options[0] ?? end);
+    setEnd(options.includes(end) ? end : closest);
     clearTimeError();
   }
 
@@ -159,15 +161,19 @@ export function BookingFormDialog({
         onCloseAutoFocus={onCloseAutoFocus}
         className="max-h-[calc(100dvh-2rem)] overflow-y-auto"
       >
-        <DialogHeader>
-          <DialogTitle>{booking ? 'Изменить бронь' : 'Новая бронь'}</DialogTitle>
+        <DialogHeader className="text-left">
+          {/* Отступ справа — место под крестик. */}
+          <DialogTitle className="pr-8 break-words">
+            {booking ? 'Изменить бронь' : 'Новая бронь'}
+          </DialogTitle>
           <DialogDescription>
             {dateFormat.format(new Date(year!, month! - 1, day))}
           </DialogDescription>
         </DialogHeader>
 
         <form className="grid gap-4" onSubmit={handleSubmit}>
-          <div className="grid grid-cols-2 gap-4">
+          {/* Две колонки, пока на поле есть 6rem, иначе одна. */}
+          <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,6rem),1fr))] gap-4">
             <div className="grid gap-2 *:data-[slot=native-select-wrapper]:w-full">
               <Label htmlFor="booking-start">Начало</Label>
               <NativeSelect

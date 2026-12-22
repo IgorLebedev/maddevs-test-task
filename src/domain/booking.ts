@@ -1,4 +1,4 @@
-import { END_OPTIONS, toMinutes, withTime } from './time';
+import { END_OPTIONS, START_OPTIONS, toMinutes, withTime } from './time';
 import type { Now } from './time';
 
 export type Booking = {
@@ -23,7 +23,7 @@ export type BookingRule =
 
 export type BookingStatus = 'upcoming' | 'ongoing' | 'finished';
 
-export type CreationBlock = 'DATE_IN_PAST' | 'NO_START_LEFT';
+export type CreationBlock = 'DATE_IN_PAST' | 'NO_START_LEFT' | 'NO_FREE_TIME';
 
 export const RULE_MESSAGES: Record<BookingRule, string> = {
   NOT_EDITABLE: 'Эту бронь нельзя изменить: она уже началась или завершилась.',
@@ -97,8 +97,15 @@ export function getEndOptions({
   );
 }
 
-export function getCreationBlock(date: string, now: Now): CreationBlock | null {
+export function getCreationBlock(
+  date: string,
+  bookings: Booking[],
+  now: Now,
+): CreationBlock | null {
   if (date < now.date) return 'DATE_IN_PAST';
   if (date === now.date && now.time > LAST_START) return 'NO_START_LEFT';
-  return null;
+  const full = START_OPTIONS.every(
+    (start) => getEndOptions({ date, start, bookings, now }).length === 0,
+  );
+  return full ? 'NO_FREE_TIME' : null;
 }

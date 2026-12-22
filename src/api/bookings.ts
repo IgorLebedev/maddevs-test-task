@@ -73,8 +73,11 @@ async function request<T>(method: string, path: string, body?: object): Promise<
   }
 }
 
-export function listBookings(date: string) {
-  return request<Booking[]>('GET', `/api/bookings?date=${encodeURIComponent(date)}`);
+export async function listBookings(date: string): Promise<Booking[]> {
+  const body = await request<unknown>('GET', `/api/bookings?date=${encodeURIComponent(date)}`);
+  // Не массив уронил бы список при рендере: считаем это неразобранным телом.
+  if (!Array.isArray(body)) throw new ApiRequestError(0);
+  return body as Booking[];
 }
 
 export function createBooking(input: BookingInput) {

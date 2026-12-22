@@ -784,3 +784,32 @@ describe('Ход времени и гонки', () => {
     expect(rows()).toEqual(['10:10–10:40Созвон']);
   });
 });
+
+describe('Занятый день', () => {
+  /** Весь рабочий день 11 марта. */
+  const fullDay = ['09:00', '11:00', '13:00', '15:00', '17:00', '18:00'];
+
+  it('EC-16: на занятый день создание недоступно с причиной, после удаления снова доступно', async () => {
+    saveBookings(
+      fullDay
+        .slice(0, -1)
+        .map((start, index) =>
+          booking(`f${index}`, start, fullDay[index + 1]!, `Встреча ${index}`, '2026-03-11'),
+        ),
+    );
+    renderWithClient(<BookingPage />);
+    await pickDay(/11 марта/);
+    await screen.findByText('Встреча 0');
+
+    expect(createButton()).toBeDisabled();
+    expect(createButton()).toHaveAccessibleDescription(
+      'На эту дату не осталось свободного времени.',
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: /^Удалить бронь 09:00/ }));
+    await userEvent.click(screen.getByRole('button', { name: 'Удалить' }));
+
+    await waitFor(() => expect(createButton()).toBeEnabled());
+    expect(createButton()).not.toHaveAccessibleDescription();
+  });
+});

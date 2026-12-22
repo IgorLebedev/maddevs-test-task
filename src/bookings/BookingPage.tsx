@@ -24,6 +24,7 @@ type DialogState =
 const BLOCK_MESSAGES: Record<CreationBlock, string> = {
   DATE_IN_PAST: 'Нельзя забронировать прошедшую дату.',
   NO_START_LEFT: 'На сегодня не осталось времени для брони.',
+  NO_FREE_TIME: 'На эту дату не осталось свободного времени.',
 };
 
 const dayFormat = new Intl.DateTimeFormat('ru-RU', {
@@ -55,7 +56,7 @@ export function BookingPage() {
   const query = useBookings(date);
 
   const selected = toLocalDate(date);
-  const block = getCreationBlock(date, now);
+  const block = getCreationBlock(date, query.data ?? [], now);
   const openDialog = (next: DialogState) => {
     setGone(false);
     setDialog(next);
@@ -63,10 +64,10 @@ export function BookingPage() {
   const closeDialog = () => setDialog(null);
 
   return (
-    <main className="min-h-screen p-4 md:p-8">
+    <main className="min-h-screen p-[min(1rem,5vw)] md:p-8">
       <div className="mx-auto grid max-w-3xl rounded-xl border bg-card md:grid-cols-[auto_1fr]">
-        <section className="border-b p-4 md:border-r md:border-b-0 md:p-6">
-          <h1 className="text-xl font-semibold">Переговорная</h1>
+        <section className="border-b p-[min(1rem,5vw)] md:border-r md:border-b-0 md:p-6">
+          <h1 className="text-[length:min(1.25rem,9vw)] font-semibold wrap-anywhere">Переговорная</h1>
           <div className="mt-3 space-y-1.5 text-sm text-muted-foreground">
             <p className="flex items-center gap-2">
               <ClockIcon className="size-4" aria-hidden="true" />
@@ -95,7 +96,7 @@ export function BookingPage() {
           />
         </section>
 
-        <section className="min-w-0 p-4 md:p-6">
+        <section className="min-w-0 p-[min(1rem,5vw)] md:p-6">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2
               id={DAY_HEADING_ID}
@@ -107,6 +108,7 @@ export function BookingPage() {
             <Button
               disabled={query.data === undefined || block !== null}
               aria-describedby={block ? 'creation-block' : undefined}
+              className="h-auto min-h-9 max-w-full px-[min(1rem,5vw)] wrap-anywhere whitespace-normal"
               onClick={() => openDialog({ type: 'create' })}
             >
               Забронировать

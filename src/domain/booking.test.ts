@@ -232,7 +232,7 @@ describe('BR-8: статусы', () => {
 });
 
 describe('FR-5: доступность создания', () => {
-  const block = (date: string, time: string) => getCreationBlock(date, { date: today, time });
+  const block = (date: string, time: string) => getCreationBlock(date, [], { date: today, time });
 
   test('EC-3: сегодня в 17:30 создание доступно', () => {
     expect(block(today, '17:30')).toBeNull();
@@ -284,6 +284,55 @@ describe('FR-4: доступные окончания', () => {
     expect(
       getEndOptions({ date: today, start: '12:00', bookings: [current], now, current }),
     ).toEqual([]);
+  });
+});
+
+describe('FR-5, EC-16: на дату не осталось свободного времени', () => {
+  const block = (date: string, bookings: Booking[], time = '10:05') =>
+    getCreationBlock(date, bookings, { date: today, time });
+  /** Брони, закрывающие всё с 09:00 до 18:00, кроме заданных промежутков. */
+  const busyExcept = (date: string, ...gaps: [string, string][]) => {
+    const edges = ['09:00', ...gaps.flat(), '18:00'];
+    const result: Booking[] = [];
+    for (let i = 0; i < edges.length; i += 2) {
+      const [start = '', end = ''] = edges.slice(i, i + 2);
+      if (start < end) result.push(booking(start, start, end, date));
+    }
+    return result;
+  };
+
+  test('EC-16: сегодня занято целиком', () => {
+    expect(block(today, busyExcept(today))).toBe('NO_FREE_TIME');
+  });
+
+  test('EC-16: будущая дата занята целиком', () => {
+    expect(block(tomorrow, busyExcept(tomorrow))).toBe('NO_FREE_TIME');
+  });
+
+  test('EC-16: промежутки короче 30 минут не считаются', () => {
+    const bookings = busyExcept(tomorrow, ['09:00', '09:15'], ['12:00', '12:15'], ['17:45', '18:00']);
+
+    expect(block(tomorrow, bookings)).toBe('NO_FREE_TIME');
+  });
+
+  test('EC-16: сегодня свободно только прошедшее время', () => {
+    const bookings = busyExcept(today, ['09:00', '10:00']);
+
+    expect(block(today, bookings)).toBe('NO_FREE_TIME');
+    expect(block(today, bookings, '09:00')).toBeNull();
+  });
+
+  test('FR-5: один свободный промежуток ровно 30 минут — создание доступно', () => {
+    expect(block(tomorrow, busyExcept(tomorrow, ['12:00', '12:30']))).toBeNull();
+  });
+
+  test('FR-5: брони другой даты не влияют', () => {
+    expect(block(tomorrow, busyExcept('2026-03-12'))).toBeNull();
+  });
+
+  test('FR-5: прошедшая дата и конец дня называются раньше занятости', () => {
+    expect(block('2026-03-09', busyExcept('2026-03-09'))).toBe('DATE_IN_PAST');
+    expect(block(today, busyExcept(today), '17:31')).toBe('NO_START_LEFT');
   });
 });
 

@@ -214,8 +214,25 @@ describe('доступное время окончания', () => {
     expect(await requests[0]?.json()).toEqual({ date: TOMORROW, start, end });
   });
 
+  test('FR-4: два часа не помещаются в конце дня — самая длинная доступная', async () => {
+    const { user } = open();
+
+    await choose(user, '09:00', '11:00');
+    await user.selectOptions(startSelect(), '17:00');
+
+    expect(endSelect()).toHaveValue('18:00');
+  });
+
+  test('FR-4: прежняя длительность меньше минимума — самое раннее окончание', async () => {
+    const { user } = open({ edit: booking('10:00', '10:15') });
+
+    await user.selectOptions(startSelect(), '11:00');
+
+    expect(endSelect()).toHaveValue('11:30');
+  });
+
   test.each([
-    ['перед чужой бронью', '13:15', '13:45'],
+    ['перед чужой бронью', '13:15', '14:00'],
     ['в конце дня', '17:30', '18:00'],
   ])('FR-4: прежняя длительность не помещается %s — ближайшее окончание', async (_, start, end) => {
     const { user } = open({ bookings: [booking('14:00', '15:00')] });

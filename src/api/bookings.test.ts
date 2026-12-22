@@ -92,7 +92,9 @@ describe('запросы', () => {
   test.each(calls)('AC-20: %s уходит на внешний базовый адрес', async (method, call) => {
     vi.stubEnv('VITE_API_BASE_URL', 'https://api.example.com');
     const sent = capture(() =>
-      method === 'DELETE' ? new HttpResponse(null, { status: 204 }) : HttpResponse.json(booking),
+      method === 'DELETE'
+        ? new HttpResponse(null, { status: 204 })
+        : HttpResponse.json(method === 'GET' ? [booking] : booking),
     );
     await call();
     expect(sent.method).toBe(method);
@@ -130,6 +132,21 @@ describe('ошибки', () => {
     const error = await failure(listBookings('2026-03-11'));
     expect(error.status).toBe(0);
     expect(error.code).toBeUndefined();
+  });
+
+  test.each(['{}', 'null', '"ab"', '{"items":[]}'])(
+    'FR-3: список с телом %s вместо массива считается сбоем',
+    async (body) => {
+      capture(() => new HttpResponse(body, { headers: { 'Content-Type': 'application/json' } }));
+      const error = await failure(listBookings('2026-03-11'));
+      expect(error.status).toBe(0);
+      expect(error.code).toBeUndefined();
+    },
+  );
+
+  test('FR-3: пустой массив остаётся успешным ответом', async () => {
+    capture(() => HttpResponse.json([]));
+    await expect(listBookings('2026-03-11')).resolves.toEqual([]);
   });
 
   test.each(calls)('AC-15: %s при обрыве сети даёт status 0', async (_method, call) => {
