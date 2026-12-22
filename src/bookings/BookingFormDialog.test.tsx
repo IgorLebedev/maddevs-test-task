@@ -130,16 +130,109 @@ describe('открытие формы', () => {
   });
 });
 
+describe('доступное время окончания', () => {
+  const ends = () => options(endSelect()).map((option) => option.value);
+  const isStartDisabled = (time: string) =>
+    options(startSelect()).find((option) => option.value === time)?.disabled;
+
+  test('AC-7 а–в: от 30 минут до 2 часов после начала', async () => {
+    const { user } = open();
+
+    await user.selectOptions(startSelect(), '11:00');
+
+    expect(ends()).toEqual(['11:30', '11:45', '12:00', '12:15', '12:30', '12:45', '13:00']);
+  });
+
+  test('BR-1: не позже конца рабочего дня', async () => {
+    const { user } = open();
+
+    await user.selectOptions(startSelect(), '17:00');
+    expect(ends()).toEqual(['17:30', '17:45', '18:00']);
+
+    await user.selectOptions(startSelect(), '17:30');
+    expect(ends()).toEqual(['18:00']);
+  });
+
+  test('AC-7 г: не заходит на следующую бронь, касание разрешено', async () => {
+    const { user } = open({ bookings: [booking('14:00', '15:00')] });
+
+    await user.selectOptions(startSelect(), '13:00');
+
+    expect(ends()).toEqual(['13:30', '13:45', '14:00']);
+  });
+
+  test('AC-7 г: начало, от которого нет ни одного окончания, недоступно', () => {
+    open({ bookings: [booking('14:00', '15:00')] });
+
+    expect(isStartDisabled('13:30')).toBe(false);
+    expect(isStartDisabled('13:45')).toBe(true);
+    expect(isStartDisabled('14:00')).toBe(true);
+    expect(isStartDisabled('14:45')).toBe(true);
+    expect(isStartDisabled('15:00')).toBe(false);
+  });
+
+  test('AC-10, BR-7: при редактировании мешает чужая бронь, но не своя', async () => {
+    const { user } = open({
+      edit: booking('10:00', '11:00'),
+      bookings: [booking('12:00', '13:00')],
+    });
+
+    expect(ends()).toEqual(['10:30', '10:45', '11:00', '11:15', '11:30', '11:45', '12:00']);
+    await user.selectOptions(startSelect(), '10:30');
+    expect(ends()).toEqual(['11:00', '11:15', '11:30', '11:45', '12:00']);
+    expect(isStartDisabled('11:45')).toBe(true);
+  });
+
+  test('FR-4: подходящее окончание не меняется вместе с началом', async () => {
+    const { user } = open();
+
+    await choose(user, '10:00', '11:30');
+    await user.selectOptions(startSelect(), '10:30');
+
+    expect(endSelect()).toHaveValue('11:30');
+  });
+
+  test.each([
+    ['вперёд', '14:00', '15:30'],
+    ['назад', '09:00', '10:30'],
+  ])('FR-4: начало сдвинуто %s — сохраняется длительность', async (_, start, end) => {
+    const { user, onClose } = open();
+
+    await choose(user, '12:00', '13:30');
+    await user.selectOptions(startSelect(), start);
+    expect(endSelect()).toHaveValue(end);
+    await user.click(saveButton());
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+    expect(await requests[0]?.json()).toEqual({ date: TOMORROW, start, end });
+  });
+
+  test.each([
+    ['перед чужой бронью', '13:15', '13:45'],
+    ['в конце дня', '17:30', '18:00'],
+  ])('FR-4: прежняя длительность не помещается %s — ближайшее окончание', async (_, start, end) => {
+    const { user } = open({ bookings: [booking('14:00', '15:00')] });
+
+    await choose(user, '09:00', '10:30');
+    await user.selectOptions(startSelect(), start);
+
+    expect(endSelect()).toHaveValue(end);
+  });
+});
+
 describe('проверка правил', () => {
+  // Форма такие значения выбрать не даёт, но бронь с ними может прийти с сервера.
   test.each([
     ['а', '11:00', '10:00', 'Начало должно быть раньше окончания.'],
     ['б', '10:00', '10:15', 'Минимальная длительность брони — 30 минут.'],
     ['в', '10:00', '12:15', 'Максимальная длительность брони — 2 часа.'],
     ['г', '14:30', '15:30', 'Это время уже занято другой бронью.'],
   ])('AC-7 %s: сообщение, ввод сохранён, запроса нет', async (_, start, end, message) => {
-    const { user, onClose } = open({ bookings: [booking('14:00', '15:00')] });
+    const { user, onClose } = open({
+      edit: booking(start, end),
+      bookings: [booking('14:00', '15:00')],
+    });
 
-    await choose(user, start, end);
     await user.type(titleInput(), 'Созвон');
     await user.click(saveButton());
 
@@ -150,27 +243,24 @@ describe('проверка правил', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  test('FR-8: изменение времени убирает прежнее сообщение', async () => {
-    const { user } = open();
+  test('BR-5: на полностью занятый день сохранить нельзя', async () => {
+    const { user } = open({ bookings: [booking('09:00', '18:00')] });
 
-    await choose(user, '11:00', '10:00');
+    expect(options(startSelect()).every((option) => option.disabled)).toBe(true);
     await user.click(saveButton());
+
+    await expectViolation('Это время уже занято другой бронью.');
+  });
+
+  test('FR-8: изменение времени убирает прежнее сообщение', async () => {
+    const { user } = open({ edit: booking('10:00', '10:15') });
+
+    await user.click(saveButton());
+    expect(screen.getByRole('alert')).toBeInTheDocument();
     await user.selectOptions(endSelect(), '12:00');
 
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(startSelect()).not.toHaveAttribute('aria-invalid', 'true');
-  });
-
-  test('AC-10: пересечение с другой бронью при редактировании', async () => {
-    const { user } = open({
-      edit: booking('10:00', '11:00'),
-      bookings: [booking('12:00', '13:00')],
-    });
-
-    await choose(user, '11:30', '12:30');
-    await user.click(saveButton());
-
-    await expectViolation('Это время уже занято другой бронью.');
   });
 
   test('EC-4: выбранное начало прошло, пока форма открыта', async () => {
@@ -519,16 +609,16 @@ describe('ошибки сервера', () => {
     server.use(
       http.post('*/api/bookings', () => new HttpResponse(null, { status: 500 }), { once: true }),
     );
-    const { user } = open();
+    const { user } = open({ date: TODAY });
 
     await user.click(saveButton());
     await screen.findByRole('alert');
-    await choose(user, '11:00', '10:00');
+    setNow('2026-03-10T10:16');
     await user.click(saveButton());
 
     await waitFor(() =>
       expect(screen.getAllByRole('alert').map((alert) => alert.textContent)).toEqual([
-        'Начало должно быть раньше окончания.',
+        'Нельзя забронировать время в прошлом.',
       ]),
     );
   });
@@ -723,15 +813,18 @@ describe('повтор PATCH после потерянного ответа', ()
   });
 
   test('AC-15: нарушение правила между попытками не стирает память об отправленном', async () => {
-    const { user, onClose } = open({ edit: booking('10:00', '11:00') });
+    const edit = booking('11:00', '12:00', { date: TODAY });
+    const { user, onClose } = open({ date: TODAY, edit });
 
-    await choose(user, '10:30', '11:30');
+    await user.type(titleInput(), 'Ретро');
     await saveAndLose(user);
-    await choose(user, '12:00', '11:00');
+    await user.selectOptions(startSelect(), '10:15');
+    setNow('2026-03-10T10:16');
     await user.click(saveButton());
-    expect(screen.getByRole('alert')).toHaveTextContent('Начало должно быть раньше окончания.');
-    await choose(user, '10:00', '11:00');
+    expect(screen.getByRole('alert')).toHaveTextContent('Нельзя забронировать время в прошлом.');
+    await choose(user, '11:00', '12:00');
+    await user.clear(titleInput());
 
-    expect(await saveAgain(user, onClose)).toEqual({ start: '10:00', end: '11:00' });
+    expect(await saveAgain(user, onClose)).toEqual({ title: '' });
   });
 });

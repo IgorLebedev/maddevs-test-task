@@ -1,4 +1,4 @@
-import { toMinutes } from './time';
+import { END_OPTIONS, toMinutes, withTime } from './time';
 import type { Now } from './time';
 
 export type Booking = {
@@ -76,6 +76,25 @@ export function validateBooking({
       other.id !== current?.id && other.date === date && start < other.end && other.start < end,
   );
   return overlaps ? 'OVERLAP' : null;
+}
+
+/** Окончания, с которыми бронь от этого начала не нарушит ни одного правила. */
+export function getEndOptions({
+  date,
+  start,
+  bookings,
+  now,
+  current,
+}: {
+  date: string;
+  start: string;
+  bookings: Booking[];
+  now: Now;
+  current?: Booking;
+}): string[] {
+  return withTime(END_OPTIONS, current?.end).filter(
+    (end) => validateBooking({ candidate: { date, start, end }, bookings, now, current }) === null,
+  );
 }
 
 export function getCreationBlock(date: string, now: Now): CreationBlock | null {

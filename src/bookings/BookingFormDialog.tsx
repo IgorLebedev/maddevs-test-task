@@ -14,8 +14,14 @@ import {
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
-import { RULE_MESSAGES, validateBooking, type Booking, type BookingRule } from '@/domain/booking';
-import { END_OPTIONS, START_OPTIONS, getNow, toMinutes, toTime, type Now } from '@/domain/time';
+import {
+  RULE_MESSAGES,
+  getEndOptions,
+  validateBooking,
+  type Booking,
+  type BookingRule,
+} from '@/domain/booking';
+import { START_OPTIONS, getNow, toMinutes, toTime, withTime, type Now } from '@/domain/time';
 import { getErrorMessage } from './error-message';
 import { useDialogFocus } from './focus';
 import { useCreateBooking, useUpdateBooking } from './queries';
@@ -38,10 +44,6 @@ function initialSlot(date: string, bookings: Booking[], now: Now) {
   );
   return free ?? slots.find((slot) => !isPast(date, slot.start, now)) ?? slots[0]!;
 }
-
-/** Варианты времени вместе с текущим значением брони, даже если оно не кратно шагу. */
-const withValue = (options: string[], value?: string) =>
-  value && !options.includes(value) ? [...options, value].sort() : options;
 
 export function BookingFormDialog({
   date,
@@ -112,8 +114,24 @@ export function BookingFormDialog({
     }
   }
 
-  function changeTime(setTime: (time: string) => void, time: string) {
-    setTime(time);
+  const endOptions = (from: string) =>
+    getEndOptions({ date, start: from, bookings, now, current: booking });
+
+  /** Окончание остаётся, если подходит к новому началу; иначе — та же длительность или ближайшее. */
+  function changeStart(next: string) {
+    const options = endOptions(next);
+    const sameDuration = toTime(toMinutes(next) + toMinutes(end) - toMinutes(start));
+    setStart(next);
+    setEnd([end, sameDuration].find((time) => options.includes(time)) ?? options[0] ?? end);
+    clearTimeError();
+  }
+
+  function changeEnd(next: string) {
+    setEnd(next);
+    clearTimeError();
+  }
+
+  function clearTimeError() {
     setRule(null);
     // Конфликт относился к прежнему времени.
     if (status === 409) mutation.reset();
@@ -155,14 +173,14 @@ export function BookingFormDialog({
               <NativeSelect
                 id="booking-start"
                 value={start}
-                onChange={(event) => changeTime(setStart, event.target.value)}
+                onChange={(event) => changeStart(event.target.value)}
                 {...invalidProps}
               >
-                {withValue(START_OPTIONS, booking?.start).map((time) => (
+                {withTime(START_OPTIONS, booking?.start).map((time) => (
                   <NativeSelectOption
                     key={time}
                     value={time}
-                    disabled={time !== booking?.start && isPast(date, time, now)}
+                    disabled={endOptions(time).length === 0}
                   >
                     {time}
                   </NativeSelectOption>
@@ -174,10 +192,11 @@ export function BookingFormDialog({
               <NativeSelect
                 id="booking-end"
                 value={end}
-                onChange={(event) => changeTime(setEnd, event.target.value)}
+                onChange={(event) => changeEnd(event.target.value)}
                 {...invalidProps}
               >
-                {withValue(END_OPTIONS, booking?.end).map((time) => (
+                {/* Выбранное значение остаётся видимым, даже если время успели занять. */}
+                {withTime(endOptions(start), end).map((time) => (
                   <NativeSelectOption key={time} value={time}>
                     {time}
                   </NativeSelectOption>

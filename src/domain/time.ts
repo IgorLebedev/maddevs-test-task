@@ -29,3 +29,7 @@ function timeOptions(first: string, last: string): string[] {
 
 export const START_OPTIONS = timeOptions('09:00', '17:30');
 export const END_OPTIONS = timeOptions('09:30', '18:00');
+
+/** Варианты вместе с временем, которое может быть не кратно шагу. */
+export const withTime = (options: string[], time?: string) =>
+  time && !options.includes(time) ? [...options, time].sort() : options;

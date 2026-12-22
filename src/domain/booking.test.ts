@@ -1,5 +1,11 @@
 import { describe, expect, test } from 'vitest';
-import { RULE_MESSAGES, getBookingStatus, getCreationBlock, validateBooking } from './booking';
+import {
+  RULE_MESSAGES,
+  getBookingStatus,
+  getCreationBlock,
+  getEndOptions,
+  validateBooking,
+} from './booking';
 import type { Booking } from './booking';
 
 const now = { date: '2026-03-10', time: '10:05' };
@@ -242,6 +248,42 @@ describe('FR-5: доступность создания', () => {
 
   test('FR-5: будущая дата доступна и поздно вечером', () => {
     expect(block(tomorrow, '23:59')).toBeNull();
+  });
+});
+
+describe('FR-4: доступные окончания', () => {
+  const booking = (id: string, start: string, end: string) => ({ id, date: tomorrow, start, end });
+
+  test('EC-7: окончание брони, не кратное шагу, доступно, пока подходит к началу', () => {
+    const current = booking('a', '10:10', '10:40');
+    const ends = (start: string) =>
+      getEndOptions({ date: tomorrow, start, bookings: [current], now, current });
+
+    expect(ends('10:10').slice(0, 3)).toEqual(['10:40', '10:45', '11:00']);
+    expect(ends('10:15')[0]).toBe('10:45');
+  });
+
+  test('BR-5: бронь на другую дату не ограничивает окончание', () => {
+    const bookings = [{ ...booking('a', '10:30', '11:30'), date: '2026-03-12' }];
+    const ends = getEndOptions({ date: tomorrow, start: '10:00', bookings, now });
+
+    expect(ends.at(-1)).toBe('12:00');
+  });
+
+  test('BR-6: от прошедшего начала окончаний нет, от текущей минуты есть', () => {
+    const ends = (time: string) =>
+      getEndOptions({ date: today, start: '10:15', bookings: [], now: { date: today, time } });
+
+    expect(ends('10:15')).toHaveLength(7);
+    expect(ends('10:16')).toEqual([]);
+  });
+
+  test('BR-8: у начавшейся брони окончаний нет', () => {
+    const current = { ...booking('a', '10:00', '11:00'), date: today };
+
+    expect(
+      getEndOptions({ date: today, start: '12:00', bookings: [current], now, current }),
+    ).toEqual([]);
   });
 });
 

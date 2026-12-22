@@ -15,5 +15,11 @@ export default defineConfig({
     environment: 'jsdom',
     environmentOptions: { jsdom: { url: 'http://localhost:3000' } },
     setupFiles: './src/test/setup.ts',
+    coverage: {
+      include: ['src/**/*.{ts,tsx}'],
+      // Точки входа без логики, тестовая обвязка и сгенерированный shadcn/ui.
+      exclude: ['src/main.tsx', 'src/mocks/browser.ts', 'src/test/**', 'src/components/ui/**', '**/*.test.*'],
+      reporter: ['text', 'html'],
+    },
   },
 });
