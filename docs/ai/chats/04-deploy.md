@@ -84,8 +84,8 @@ Vercel видит ваш репозиторий `IgorLebedev/maddevs-test-task`,
 
 **Правки в документах (не закоммичены)**
 - [README.md](../../../README.md): ссылка на демо вместо заглушки.
-- [tasks.md](../../../tasks.md): T-18 переведена в `done`.
-- [REPORT.md](../../../REPORT.md): AC-23 и NFR-5 отмечены выполненными.
+- [tasks.md](../../tasks.md): T-18 переведена в `done`.
+- [REPORT.md](../../REPORT.md): AC-23 и NFR-5 отмечены выполненными.
 
 ## Пользователь, 14:26
 
@@ -97,8 +97,8 @@ Vercel видит ваш репозиторий `IgorLebedev/maddevs-test-task`,
 
 В него вошли три файла:
 - [README.md](../../../README.md): ссылка на демо вместо заглушки.
-- [tasks.md](../../../tasks.md): T-18 в статусе `done`.
-- [REPORT.md](../../../REPORT.md): AC-23 и NFR-5 отмечены выполненными.
+- [tasks.md](../../tasks.md): T-18 в статусе `done`.
+- [REPORT.md](../../REPORT.md): AC-23 и NFR-5 отмечены выполненными.
 
 На GitHub коммит ещё не отправлен. После push Vercel заново соберёт демо; код приложения в этом коммите не менялся.
 
